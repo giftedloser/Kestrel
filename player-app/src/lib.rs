@@ -783,6 +783,40 @@ const START_URL: &str = "crosswind://localhost/__crosswind";
 /// Set once the app knows where it keeps its files (on Android that's only known after startup).
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 static PAGE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+const PAGE_HELPER: &str = include_str!("page-helper.js");
+
+/// Puts the page helper (player keys, and the relay for CORS-less APIs) first in a web page's head.
+fn with_helper(html: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(html);
+    let lower = text.to_ascii_lowercase();
+    // After <head ...> or <html ...>, never before <!doctype>, which would switch the page to quirks mode.
+    let at = ["<head", "<html"].iter().find_map(|tag| lower.find(tag).and_then(|i| lower[i..].find('>').map(|j| i + j + 1)))
+        .or_else(|| lower.find("<!doctype").and_then(|i| lower[i..].find('>').map(|j| i + j + 1)))
+        .unwrap_or(0);
+    format!("{}<script>{PAGE_HELPER}</script>{}", &text[..at], &text[at..]).into_bytes()
+}
+
+/// Fetches a GET request for a web page when the API it calls sends no CORS headers.
+/// ponytail: plain GET with a 20s timeout and a 10MB cap; add headers or POST if a page needs them.
+fn relay(url: &str) -> (u16, &'static str, Vec<u8>) {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return (403, "text/plain", b"only http and https".to_vec());
+    }
+    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).build();
+    let Ok(res) = client.and_then(|c| c.get(url).header("Accept", "application/json, */*").send()) else {
+        return (404, "text/plain", b"unreachable".to_vec());
+    };
+    let status = res.status().as_u16();
+    let ctype = match res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("") {
+        t if t.contains("json") => "application/json",
+        t if t.contains("xml") => "application/xml",
+        t if t.contains("html") => "text/html; charset=utf-8",
+        _ => "text/plain; charset=utf-8",
+    };
+    let mut body = Vec::new();
+    let _ = res.take(10 * 1024 * 1024).read_to_end(&mut body);
+    (if status == 200 { 200 } else { 404 }, ctype, body)
+}
 
 /// Web page content is served from its own address, http://127.0.0.1:<port>, rather than the
 /// player's. The page gets a real origin of its own (storage, cookies, normal requests to outside
@@ -810,10 +844,13 @@ fn serve_pages(home: PathBuf, host: String) {
                 let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
                 let (status, ctype, body) = if method != "GET" && method != "HEAD" {
                     (405, "text/plain", b"method not allowed".to_vec())
+                } else if let Some(target) = path.strip_prefix("/__crosswind/relay?url=") {
+                    relay(&percent_decode(target))
                 } else if path.trim_start_matches('/').starts_with("__crosswind") {
                     (404, "text/plain", b"not found".to_vec()) // the stage stays on the player's own origin
                 } else {
-                    serve(&home, &host, path)
+                    let (status, ctype, body) = serve(&home, &host, path);
+                    (status, ctype, if ctype.starts_with("text/html") { with_helper(&body) } else { body })
                 };
                 let reason = match status { 200 => "OK", 403 => "Forbidden", 405 => "Method Not Allowed", _ => "Not Found" };
                 let head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());

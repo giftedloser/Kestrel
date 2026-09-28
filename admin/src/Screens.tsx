@@ -536,8 +536,8 @@ export function Screens({ hub, refresh, say, onLibrary }: { hub: HubState; refre
         </div>
         <div className="bar-actions">
           <button className="btn" onClick={() => setAdding(true)}>Add screen</button>
-          <ConfirmButton label="Refresh all screens" confirm="Click again to refresh all" onConfirm={() => run("reload", "*")} disabled={!hub.players.length} />
-          <ConfirmButton className="btn primary" label="Push updates to all" confirm="Click again to push to all" onConfirm={() => run("push", "*")} disabled={!hub.players.length} />
+          <ConfirmButton label="Refresh all" confirm="Click again to refresh all" onConfirm={() => run("reload", "*")} disabled={!hub.players.length} />
+          <ConfirmButton className="btn primary" label="Push to all" confirm="Click again to push to all" onConfirm={() => run("push", "*")} disabled={!hub.players.length} />
         </div>
       </div>
 
