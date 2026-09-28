@@ -1,0 +1,835 @@
+//! Crosswind player: a fullscreen window that shows whatever the hub last pushed to this screen.
+//!
+//! The screen never depends on the hub being up. Content is only swapped after a full, checked
+//! download, and the window always serves the last good release from local disk.
+//! Press O on the screen for the options panel (status, display, wifi, hub connection).
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const KEEP: usize = 3; // current release plus two older ones on disk
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+// .slide and .link are small JSON files: a built-in message slide, and a web page shown by address.
+const MEDIA: [&str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp4", "webm", "slide", "link"];
+
+pub fn default_home() -> PathBuf {
+    if let Ok(h) = std::env::var("CROSSWIND_HOME") {
+        return PathBuf::from(h);
+    }
+    if cfg!(windows) {
+        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("Crosswind")
+    } else {
+        PathBuf::from("/opt/crosswind")
+    }
+}
+
+fn valid_host(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 63 && h != "localhost" && h.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// This screen's name at the hub: CROSSWIND_HOST, then the name saved from the options panel, then the
+/// computer's hostname. Devices with no usable hostname (Android and Fire TV) get a generated name, kept in the home folder.
+pub fn hostname(home: &Path) -> String {
+    let saved = read_json(&home.join("config.json"))["host"].as_str().map(str::to_string);
+    if let Some(h) = std::env::var("CROSSWIND_HOST").ok().or(saved).or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| fs::read_to_string("/etc/hostname").ok()).map(|h| h.trim().to_string()).filter(|h| valid_host(h))
+    {
+        return h;
+    }
+    let file = home.join("host.txt");
+    if let Some(h) = fs::read_to_string(&file).ok().map(|h| h.trim().to_string()).filter(|h| valid_host(h)) {
+        return h;
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let h = format!("screen-{:06x}", (nanos ^ std::process::id()) & 0xff_ffff);
+    let _ = fs::create_dir_all(home);
+    let _ = fs::write(file, &h);
+    h
+}
+
+pub struct Config {
+    pub server: String,
+    pub token: String,
+    pub ca: String,
+    pub home: PathBuf,
+    pub host: String,
+    pub interval: u64,
+    client: reqwest::blocking::Client,
+}
+
+impl Config {
+    /// Settings come from CROSSWIND_* env vars, then <home>/config.json (saved from the options
+    /// panel), then /etc/crosswind/agent.env (written by install-player.sh).
+    pub fn load(home: &Path) -> Result<Self, String> {
+        let env_file = fs::read_to_string(std::env::var("CROSSWIND_ENV_FILE").unwrap_or_else(|_| "/etc/crosswind/agent.env".into())).unwrap_or_default();
+        let saved: Value = fs::read_to_string(home.join("config.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
+        let get = |k: &str, j: &str| {
+            std::env::var(k)
+                .ok()
+                .or_else(|| saved[j].as_str().map(str::to_string))
+                .or_else(|| env_file.lines().find_map(|l| l.trim().strip_prefix(&format!("{k}=")).map(str::to_string)))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let ca = get("CROSSWIND_CA", "ca").unwrap_or_default();
+        let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20));
+        if !ca.is_empty() {
+            let pem = fs::read(&ca).map_err(|e| format!("Can't read the certificate file {ca}: {e}"))?;
+            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem).map_err(|e| format!("That certificate file isn't valid: {e}"))?);
+        }
+        Ok(Config {
+            server: get("CROSSWIND_SERVER", "server").ok_or("No hub address yet. Press O to connect this screen.")?.trim_end_matches('/').to_string(),
+            token: get("CROSSWIND_TOKEN", "token").ok_or("No player token yet. Press O to connect this screen.")?,
+            ca,
+            home: home.to_path_buf(),
+            host: hostname(home),
+            interval: get("CROSSWIND_INTERVAL", "interval").and_then(|v| v.parse().ok()).unwrap_or(30),
+            client: builder.build().map_err(|e| e.to_string())?,
+        })
+    }
+}
+
+fn valid_release(rid: &str) -> bool {
+    let Some((name, hash)) = rid.rsplit_once('-') else { return false };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        && hash.len() == 12
+        && hash.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, path)
+}
+
+fn read_json(path: &Path) -> Value {
+    fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
+}
+
+/// The release the screen should show right now, if any.
+pub fn current(home: &Path) -> Option<String> {
+    fs::read_to_string(home.join("current")).ok().map(|s| s.trim().to_string()).filter(|r| valid_release(r))
+}
+
+fn default_settings() -> Value {
+    json!({ "fit": "fit", "rotate": 0, "loop": true, "interval": 10, "resolution": "1920x1080", "zoom": 100 })
+}
+
+/// Hub settings, with anything changed from the options panel on top.
+pub fn effective_settings(home: &Path) -> (Value, bool) {
+    let mut s = default_settings();
+    for (k, v) in read_json(&home.join("state.json"))["settings"].as_object().into_iter().flatten() {
+        s[k] = v.clone();
+    }
+    let local = read_json(&home.join("local.json"));
+    let overridden = local.as_object().is_some_and(|o| !o.is_empty());
+    for (k, v) in local.as_object().into_iter().flatten() {
+        s[k] = v.clone();
+    }
+    (s, overridden)
+}
+
+fn uptime() -> f64 {
+    fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse().ok()).unwrap_or(0.0)
+}
+
+fn install(cfg: &Config, rid: &str) -> Result<(), String> {
+    let releases = cfg.home.join("releases");
+    fs::create_dir_all(&releases).map_err(|e| e.to_string())?;
+    let dest = releases.join(rid);
+    if !dest.is_dir() {
+        let res = cfg
+            .client
+            .get(format!("{}/releases/{rid}.zip", cfg.server))
+            .header("X-Crosswind-Token", &cfg.token)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| e.to_string())?;
+        // ponytail: whole zip in memory, fine for menus; stream to disk if content grows past ~100MB
+        let bytes = res.bytes().map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        let tmp = releases.join(format!("{rid}.partial"));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+            let rel = f.enclosed_name().ok_or_else(|| format!("unsafe path in release: {}", f.name()))?;
+            let out = tmp.join(rel);
+            if f.is_dir() {
+                fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            fs::write(&out, buf).map_err(|e| e.to_string())?;
+        }
+        if kind(&tmp) == "none" {
+            return Err(format!("release {rid} has nothing to show"));
+        }
+        let _ = fs::remove_dir_all(&dest);
+        fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Releases already unpacked on this screen.
+fn installed(home: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(home.join("releases"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| valid_release(n))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Removes old releases, never one the screen shows now or on its schedule.
+fn prune(home: &Path, keep: &[String]) {
+    let Ok(entries) = fs::read_dir(home.join("releases")) else { return };
+    let mut old: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir() && !keep.iter().any(|k| e.file_name() == k.as_str()))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in old.into_iter().skip(KEEP - 1) {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+/// Which release should be on screen for this day (0 is Monday) and time ("HH:MM").
+/// The first schedule slot that matches wins; outside every slot the screen shows its main content.
+/// A slot whose end is before its start runs overnight, counted from the day it starts.
+pub fn pick(schedule: &Value, main: Option<&str>, day: i64, hhmm: &str, have: &dyn Fn(&str) -> bool) -> Option<String> {
+    for slot in schedule.as_array().into_iter().flatten() {
+        let (Some(start), Some(end), Some(rid)) = (slot["start"].as_str(), slot["end"].as_str(), slot["release"].as_str()) else { continue };
+        let on = |d: i64| slot["days"].as_array().is_some_and(|ds| ds.iter().any(|x| x.as_i64() == Some(d)));
+        let hit = if start < end {
+            on(day) && hhmm >= start && hhmm < end
+        } else {
+            (on(day) && hhmm >= start) || (on((day + 6) % 7) && hhmm < end)
+        };
+        if hit && valid_release(rid) && have(rid) {
+            return Some(rid.to_string());
+        }
+    }
+    main.filter(|r| valid_release(r) && have(r)).map(str::to_string)
+}
+
+/// Points the screen at whatever the schedule says right now. Works with no network.
+/// Returns true if that changed what's on screen.
+pub fn apply_schedule(home: &Path) -> bool {
+    use chrono::Datelike;
+    let state = read_json(&home.join("state.json"));
+    let now = chrono::Local::now();
+    let day = now.weekday().num_days_from_monday() as i64;
+    let have = |r: &str| home.join("releases").join(r).is_dir();
+    let want = pick(&state["schedule"], state["release"].as_str(), day, &now.format("%H:%M").to_string(), &have);
+    match want {
+        Some(rid) if current(home).as_deref() != Some(rid.as_str()) => write_atomic(&home.join("current"), &rid).is_ok(),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub reload: bool,
+    pub screenshot: bool,
+}
+
+/// One check-in with the hub.
+pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
+    fs::create_dir_all(&cfg.home).map_err(|e| e.to_string())?;
+    let mut state = read_json(&cfg.home.join("state.json"));
+    let overridden = effective_settings(&cfg.home).1;
+    let want: Value = cfg
+        .client
+        .post(format!("{}/api/checkin", cfg.server))
+        .header("X-Crosswind-Token", &cfg.token)
+        .json(&json!({ "host": cfg.host, "version": state["release"], "uptime": uptime(), "override": overridden, "player": format!("app {VERSION}"),
+                       "have": installed(&cfg.home), "showing": current(&cfg.home) }))
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json())
+        .map_err(|e| match e.status().map(|s| s.as_u16()) {
+            Some(403) => "The hub rejected this screen's token. Press O and check the token.".to_string(),
+            _ => format!("Can't reach the hub: {e}"),
+        })?;
+
+    let mut changed = false;
+    // Download the main release and everything on the schedule before switching to any of it.
+    let mut needed: Vec<String> = want["release"].as_str().into_iter().map(str::to_string).collect();
+    needed.extend(want["schedule"].as_array().into_iter().flatten().filter_map(|s| s["release"].as_str().map(str::to_string)));
+    for rid in &needed {
+        if !valid_release(rid) {
+            return Err(format!("bad release id {rid:?}"));
+        }
+        install(cfg, rid)?;
+    }
+    if want["release"].is_string() {
+        state["release"] = want["release"].clone();
+    }
+    state["schedule"] = if want["schedule"].is_array() { want["schedule"].clone() } else { json!([]) };
+    let shot = want["shot"].as_i64().unwrap_or(0);
+    let screenshot = state["shot"].as_i64().is_some_and(|s| s != shot);
+    state["shot"] = json!(shot);
+    // An emergency message always reloads the screen, so it shows (or clears) right away.
+    if state["alert"]["id"] != want["alert"]["id"] {
+        changed = true;
+    }
+    state["alert"] = want["alert"].clone();
+    let first_run = state.get("reload").is_none();
+    let reload = want["reload"].as_i64().unwrap_or(0);
+    if !first_run && state["reload"].as_i64() != Some(reload) {
+        changed = true;
+    }
+    state["reload"] = json!(reload);
+    if !want["settings"].is_null() && state["settings"] != want["settings"] {
+        changed |= !first_run; // first run: the window just opened with whatever it had
+        state["settings"] = want["settings"].clone();
+    }
+    write_atomic(&cfg.home.join("state.json"), &state.to_string()).map_err(|e| e.to_string())?;
+    changed |= apply_schedule(&cfg.home);
+    let mut keep = needed;
+    keep.extend(current(&cfg.home));
+    prune(&cfg.home, &keep);
+    Ok(Outcome { reload: changed, screenshot })
+}
+
+/// A small JPEG of what's on the monitor right now.
+fn capture(path: &Path) -> Result<(), String> {
+    let _ = fs::remove_file(path);
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::CommandExt;
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
+             $s=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($s); \
+             $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $w=640; $h=[int]($b.Height*$w/$b.Width); \
+             $t=New-Object System.Drawing.Bitmap $s,$w,$h; $t.Save('{}',[System.Drawing.Imaging.ImageFormat]::Jpeg)",
+            path.display().to_string().replace('\'', "''")
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(0x0800_0000) // no console window
+            .status()
+    };
+    #[cfg(not(windows))]
+    let status = std::process::Command::new("grim").args(["-s", "0.33", "-t", "jpeg", "-q", "70"]).arg(path).status();
+    match status {
+        Ok(s) if s.success() && path.is_file() => Ok(()),
+        _ => Err("screen capture isn't available here".into()),
+    }
+}
+
+/// Sends a screenshot to the hub so the admin app can show what this screen looks like.
+pub fn send_screenshot(cfg: &Config) -> Result<(), String> {
+    let path = cfg.home.join("screenshot.jpg");
+    capture(&path)?;
+    cfg.client
+        .post(format!("{}/api/shot?host={}", cfg.server, cfg.host))
+        .header("X-Crosswind-Token", &cfg.token)
+        .header("Content-Type", "image/jpeg")
+        .body(fs::read(&path).map_err(|e| e.to_string())?)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// On a Pi, sets the TV output to the chosen resolution so a 4K TV doesn't make the Pi draw 4K.
+/// Windows keeps its own display settings; there the resolution only sets the page size.
+fn set_output_mode(resolution: &str) {
+    if cfg!(windows) || std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("wlr-randr").output() else { return };
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    for name in text.lines().filter(|l| !l.is_empty() && !l.starts_with(' ')).filter_map(|l| l.split_whitespace().next()) {
+        let _ = std::process::Command::new("wlr-randr").args(["--output", name, "--mode", resolution]).status();
+    }
+}
+
+fn kind(dir: &Path) -> &'static str {
+    if dir.join("index.html").is_file() {
+        "page"
+    } else if !media_files(dir).is_empty() {
+        "playlist"
+    } else {
+        "none"
+    }
+}
+
+fn media_files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.rsplit_once('.').is_some_and(|(_, ext)| MEDIA.contains(&ext.to_ascii_lowercase().as_str())))
+        .collect();
+    v.sort();
+    v
+}
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css",
+        "slide" | "link" => "application/json",
+        "js" | "mjs" => "text/javascript",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        _ => "application/octet-stream",
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A playlist in play order: playlist.json first (order and per-item seconds), then any other items by filename.
+pub fn items(dir: &Path) -> Vec<Value> {
+    let files = media_files(dir);
+    let plan = read_json(&dir.join("playlist.json"));
+    let mut order: Vec<(String, Option<i64>)> = plan["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| Some((i["file"].as_str()?.to_string(), i["seconds"].as_i64())))
+        .filter(|(f, _)| files.contains(f))
+        .collect();
+    for f in &files {
+        if !order.iter().any(|(o, _)| o == f) {
+            order.push((f.clone(), None));
+        }
+    }
+    order
+        .into_iter()
+        .map(|(file, secs)| {
+            let ext = file.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let kind = match ext.as_str() {
+                "mp4" | "webm" => "video",
+                "slide" => "slide",
+                "link" => "link",
+                _ => "image",
+            };
+            let mut v = json!({ "file": file, "kind": kind, "seconds": secs.filter(|s| (2..=3600).contains(s)) });
+            if kind == "slide" || kind == "link" {
+                v["data"] = read_json(&dir.join(&file));
+            }
+            v
+        })
+        .collect()
+}
+
+/// What the stage page needs to lay out this screen.
+pub fn manifest(home: &Path, host: &str) -> Value {
+    let (settings, overridden) = effective_settings(home);
+    let state = read_json(&home.join("state.json"));
+    let rid = current(home);
+    let dir = rid.as_ref().map(|r| home.join("releases").join(r));
+    json!({
+        "host": host,
+        "release": rid,
+        "kind": dir.as_deref().map(kind).unwrap_or("none"),
+        "files": dir.as_deref().map(media_files).unwrap_or_default(),
+        "items": dir.as_deref().map(items).unwrap_or_default(),
+        "alert": state["alert"],
+        "settings": settings,
+        "overridden": overridden,
+        "slots": state["schedule"].as_array().map_or(0, Vec::len),
+        "scheduled": rid.is_some() && rid.as_deref() != state["release"].as_str(),
+        "version": VERSION,
+        // The running app already knows; tests and first start read the settings.
+        "setup": SHARED.get().map_or_else(|| Config::load(home).is_err(), |sh| sh.cfg.lock().unwrap().is_none()),
+    })
+}
+
+const STAGE: &str = include_str!("stage.html");
+
+/// Serves the stage at /__crosswind and the current release's files everywhere else.
+/// Anything outside the release folder is refused.
+pub fn serve(home: &Path, host: &str, url_path: &str) -> (u16, &'static str, Vec<u8>) {
+    let path = url_path.split(['?', '#']).next().unwrap_or("").trim_start_matches('/');
+    if path == "__crosswind" {
+        let m = manifest(home, host).to_string().replace("</", "<\\/");
+        return (200, "text/html; charset=utf-8", STAGE.replace("/*MANIFEST*/null", &m).into_bytes());
+    }
+    let path = if path.is_empty() { "index.html" } else { path };
+    let decoded = percent_decode(path);
+    // Every part must be a plain name: no empty parts (absolute paths), no "..", no drive letters.
+    if decoded.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':')) {
+        return (403, "text/plain", b"forbidden".to_vec());
+    }
+    let Some(rid) = current(home) else { return (404, "text/plain", b"nothing to show yet".to_vec()) };
+    let root = home.join("releases").join(&rid);
+    let file = root.join(&decoded);
+    // Belt and braces: the resolved file must still sit inside this release.
+    let inside = matches!((root.canonicalize(), file.canonicalize()), (Ok(r), Ok(f)) if f.starts_with(&r));
+    if !inside {
+        return (404, "text/plain", b"not found".to_vec());
+    }
+    match fs::read(&file) {
+        Ok(bytes) => (200, mime(&decoded), bytes),
+        Err(_) => (404, "text/plain", b"not found".to_vec()),
+    }
+}
+
+// ---------- options panel: wifi (NetworkManager on the Pi) ----------
+
+/// Splits one line of `nmcli -t` output, which escapes ':' inside values as '\:'.
+fn nm_fields(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.last_mut().unwrap().extend(chars.next()),
+            ':' => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
+}
+
+fn nmcli(args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("nmcli").args(args).output().map_err(|_| "Wifi setup here needs NetworkManager (nmcli).".to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("Error: ").to_string())
+    }
+}
+
+#[tauri::command]
+fn wifi_scan() -> Result<Value, String> {
+    if cfg!(target_os = "android") {
+        return Err("On Android TV and Fire TV, use the device's own network settings.".into());
+    }
+    if cfg!(windows) {
+        return Err("On Windows, use the network icon in the taskbar. Exit fullscreen from Actions first.".into());
+    }
+    let out = nmcli(&["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "yes"])?;
+    let mut nets: Vec<Value> = Vec::new();
+    for f in out.lines().map(nm_fields).filter(|f| f.len() >= 4 && !f[1].is_empty()) {
+        if nets.iter().any(|n| n["ssid"] == f[1].as_str()) {
+            continue; // same network seen on several access points
+        }
+        nets.push(json!({ "active": f[0] == "*", "ssid": f[1], "signal": f[2].parse::<u8>().unwrap_or(0), "secure": !f[3].is_empty() && f[3] != "--" }));
+    }
+    Ok(json!(nets))
+}
+
+#[tauri::command]
+fn wifi_connect(ssid: String, password: String) -> Result<String, String> {
+    if cfg!(target_os = "android") {
+        return Err("On Android TV and Fire TV, use the device's own network settings.".into());
+    }
+    if cfg!(windows) {
+        return Err("On Windows, use the network icon in the taskbar.".into());
+    }
+    if ssid.is_empty() || ssid.starts_with('-') {
+        return Err("Choose a network from the list.".into()); // nmcli would read a leading dash as an option
+    }
+    let mut args = vec!["dev", "wifi", "connect", ssid.as_str()];
+    if !password.is_empty() {
+        args.extend(["password", password.as_str()]);
+    }
+    nmcli(&args).map(|_| format!("Connected to {ssid}."))
+}
+
+// ---------- options panel: status, display, hub connection, actions ----------
+
+struct Status {
+    ok: bool,
+    last: Option<Instant>,
+    message: String,
+}
+
+pub struct Shared {
+    home: PathBuf,
+    host: String,
+    cfg: Mutex<Option<Arc<Config>>>,
+    status: Mutex<Status>,
+    wake: Mutex<mpsc::Sender<()>>,
+}
+
+#[tauri::command]
+fn info(shared: tauri::State<'_, Arc<Shared>>) -> Value {
+    let cfg = shared.cfg.lock().unwrap().clone();
+    let st = shared.status.lock().unwrap();
+    let wifi = if cfg!(windows) {
+        Value::Null
+    } else {
+        nmcli(&["-t", "-f", "ACTIVE,SSID", "dev", "wifi"]).ok().and_then(|o| o.lines().map(nm_fields).find(|f| f.len() >= 2 && f[0] == "yes").map(|f| json!(f[1])))
+            .unwrap_or(Value::Null)
+    };
+    json!({
+        "manifest": manifest(&shared.home, &shared.host),
+        "server": cfg.as_ref().map(|c| c.server.clone()),
+        "hasToken": cfg.as_ref().is_some_and(|c| !c.token.is_empty()),
+        "ca": cfg.as_ref().map(|c| c.ca.clone()).unwrap_or_default(),
+        "ok": st.ok,
+        "lastCheck": st.last.map(|t| t.elapsed().as_secs()),
+        "message": st.message,
+        "wifi": wifi,
+        "windows": cfg!(windows),
+        "autostart": autostart(),
+    })
+}
+
+#[tauri::command]
+fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, token: String, ca: String, name: Option<String>) -> Result<String, String> {
+    let server = server.trim().trim_end_matches('/').to_string();
+    if !(server.starts_with("https://") || server.starts_with("http://")) {
+        return Err("Enter the hub address, like https://crosswind.example.local:8443.".into());
+    }
+    let mut saved = read_json(&shared.home.join("config.json"));
+    saved["server"] = json!(server);
+    if !token.trim().is_empty() {
+        saved["token"] = json!(token.trim()); // blank keeps the current token
+    }
+    saved["ca"] = json!(ca.trim());
+    let name = name.unwrap_or_default().trim().to_string();
+    let renamed = !name.is_empty() && name != shared.host;
+    if !name.is_empty() {
+        if !valid_host(&name) {
+            return Err("Screen names use letters, numbers, dots, dashes, and underscores, like lobby-tv.".into());
+        }
+        saved["host"] = json!(name);
+    }
+    fs::create_dir_all(&shared.home).map_err(|e| e.to_string())?;
+    let path = shared.home.join("config.json");
+    let before = fs::read_to_string(&path).ok();
+    write_atomic(&path, &saved.to_string()).map_err(|e| e.to_string())?;
+    match Config::load(&shared.home) {
+        Ok(c) => {
+            *shared.cfg.lock().unwrap() = Some(Arc::new(c));
+            let _ = shared.wake.lock().unwrap().send(());
+            Ok(if renamed { "Saved. Close and reopen the player to use the new screen name.".into() } else { "Saved. Checking in with the hub now.".into() })
+        }
+        Err(e) => {
+            if let Some(b) = before {
+                let _ = fs::write(&path, b);
+            }
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+fn set_local(shared: tauri::State<'_, Arc<Shared>>, window: tauri::WebviewWindow, settings: Option<Value>) -> Result<(), String> {
+    let path = shared.home.join("local.json");
+    match settings {
+        Some(s) if s.is_object() => {
+            fs::create_dir_all(&shared.home).map_err(|e| e.to_string())?;
+            write_atomic(&path, &s.to_string()).map_err(|e| e.to_string())?
+        }
+        _ => {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let _ = shared.wake.lock().unwrap().send(()); // tell the hub about the override right away
+    window.eval("location.reload()").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn check_now(shared: tauri::State<'_, Arc<Shared>>) {
+    let _ = shared.wake.lock().unwrap().send(());
+}
+
+#[tauri::command]
+fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        window.set_fullscreen(on).map_err(|e| e.to_string())?;
+        window.set_decorations(!on).map_err(|e| e.to_string())?;
+        window.set_cursor_visible(!on).map_err(|e| e.to_string())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (window, on);
+        Err("The player is always fullscreen on this device.".into())
+    }
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Windows only: start the player when this user signs in (the Pi uses the desktop autostart instead).
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<bool, String> {
+    if !cfg!(windows) {
+        return Err("On a Pi the player already starts with the desktop.".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = format!("\"{}\"", exe.display());
+    let args: Vec<&str> = if on { vec!["add", RUN_KEY, "/v", "Crosswind Player", "/t", "REG_SZ", "/d", &exe, "/f"] } else { vec!["delete", RUN_KEY, "/v", "Crosswind Player", "/f"] };
+    let ok = std::process::Command::new("reg").args(&args).output().map_err(|e| e.to_string())?.status.success();
+    if ok || !on { Ok(autostart()) } else { Err("Couldn't change the Windows startup setting.".into()) }
+}
+
+fn autostart() -> bool {
+    cfg!(windows)
+        && std::process::Command::new("reg").args(["query", RUN_KEY, "/v", "Crosswind Player"]).output().is_ok_and(|o| o.status.success())
+}
+
+#[tauri::command]
+fn exit_player(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+// Windows and Android serve custom protocols as http://<name>.localhost; Linux uses the scheme itself.
+#[cfg(any(windows, target_os = "android"))]
+const START_URL: &str = "http://crosswind.localhost/__crosswind";
+#[cfg(not(any(windows, target_os = "android")))]
+const START_URL: &str = "crosswind://localhost/__crosswind";
+
+/// Set once the app knows where it keeps its files (on Android that's only known after startup).
+static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
+
+fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
+    let url = tauri::WebviewUrl::CustomProtocol(START_URL.parse().unwrap());
+    #[cfg(desktop)]
+    {
+        let windowed = std::env::var("CROSSWIND_WINDOWED").is_ok();
+        let window = tauri::WebviewWindowBuilder::new(app, "main", url)
+            .title("Crosswind Player")
+            .inner_size(1280.0, 720.0)
+            .fullscreen(!windowed)
+            .decorations(windowed)
+            .build()?;
+        let _ = window.set_cursor_visible(windowed);
+        Ok(window)
+    }
+    #[cfg(mobile)]
+    {
+        tauri::WebviewWindowBuilder::new(app, "main", url).build()
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![info, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect])
+        .register_uri_scheme_protocol("crosswind", move |_ctx, req| {
+            let (status, ctype, body) = match SHARED.get() {
+                Some(sh) => serve(&sh.home, &sh.host, req.uri().path()),
+                None => (503, "text/plain", b"starting".to_vec()),
+            };
+            tauri::http::Response::builder()
+                .status(status)
+                .header("Content-Type", ctype)
+                .header("Cache-Control", "no-store")
+                // Sandboxed web page content has its own origin and still needs to read its files.
+                .header("Access-Control-Allow-Origin", "*")
+                .body(body)
+                .unwrap()
+        })
+        .setup(move |app| {
+            use tauri::Manager;
+            #[cfg(mobile)]
+            let home = app.path().app_local_data_dir()?;
+            #[cfg(desktop)]
+            let home = default_home();
+            let _ = fs::create_dir_all(&home);
+            let host = hostname(&home);
+            let (wake, wakeup) = mpsc::channel::<()>();
+            let cfg = Config::load(&home);
+            let shared = Arc::new(Shared {
+                home: home.clone(),
+                host,
+                status: Mutex::new(Status { ok: false, last: None, message: cfg.as_ref().err().cloned().unwrap_or_else(|| "Starting".into()) }),
+                cfg: Mutex::new(cfg.ok().map(Arc::new)),
+                wake: Mutex::new(wake),
+            });
+            let _ = SHARED.set(shared.clone());
+            app.manage(shared.clone());
+            let sync = shared;
+            let window = open_window(app)?;
+
+            let mut last_shot: Option<Instant> = None;
+            let mut mode: Option<String> = None;
+            std::thread::spawn(move || loop {
+                let resolution = effective_settings(&sync.home).0["resolution"].as_str().unwrap_or("1920x1080").to_string();
+                if mode.as_deref() != Some(resolution.as_str()) {
+                    set_output_mode(&resolution);
+                    mode = Some(resolution);
+                }
+                let cfg = sync.cfg.lock().unwrap().clone();
+                let interval = cfg.as_ref().map_or(30, |c| c.interval);
+                if let Some(cfg) = cfg {
+                    let result = check_in_once(&cfg);
+                    let mut st = sync.status.lock().unwrap();
+                    st.last = Some(Instant::now());
+                    match result {
+                        Ok(outcome) => {
+                            (st.ok, st.message) = (true, "Connected".into());
+                            drop(st);
+                            if outcome.reload {
+                                let _ = window.eval("location.reload()");
+                            }
+                            // A fresh screenshot every 2 minutes, or right away when the admin app asks.
+                            if outcome.screenshot || last_shot.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
+                                last_shot = Some(Instant::now());
+                                if outcome.reload {
+                                    std::thread::sleep(Duration::from_secs(3)); // let the new content draw first
+                                }
+                                let _ = send_screenshot(&cfg);
+                            }
+                        }
+                        Err(e) => {
+                            (st.ok, st.message) = (false, e); // the screen keeps its last good release
+                            drop(st);
+                            if apply_schedule(&sync.home) {
+                                let _ = window.eval("location.reload()"); // schedules keep running offline
+                            }
+                        }
+                    }
+                } else if apply_schedule(&sync.home) {
+                    let _ = window.eval("location.reload()");
+                }
+                let _ = wakeup.recv_timeout(Duration::from_secs(interval));
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Crosswind player");
+}

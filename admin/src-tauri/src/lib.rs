@@ -1,0 +1,197 @@
+//! Crosswind admin: a desktop client for the hub's admin API.
+//! HTTP goes through Rust so the hub's self-signed certificate and basic auth stay out of the webview.
+use serde_json::Value;
+use std::sync::Mutex;
+
+pub mod hub;
+
+struct Conn {
+    client: reqwest::Client,
+    url: String,
+    password: String,
+}
+
+#[derive(Default)]
+struct State(Mutex<Option<Conn>>);
+
+async fn send(conn: &Conn, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let url = format!("{}{}", conn.url, path);
+    let req = match body {
+        Some(b) => conn.client.post(url).json(&b),
+        None => conn.client.get(url),
+    };
+    let req = req.timeout(std::time::Duration::from_secs(if path == "/api/content/put" { 900 } else { 20 }));
+    let res = req
+        .basic_auth("admin", Some(&conn.password))
+        .send()
+        .await
+        .map_err(|e| format!("Can't reach the hub: {e}"))?;
+    let status = res.status();
+    let json: Value = res.json().await.unwrap_or(Value::Null);
+    if status == 401 {
+        return Err("Wrong password.".into());
+    }
+    if !status.is_success() {
+        return Err(json["error"].as_str().unwrap_or(status.as_str()).to_string());
+    }
+    Ok(json)
+}
+
+#[tauri::command]
+async fn connect(state: tauri::State<'_, State>, url: String, password: String, ca_path: String) -> Result<Value, String> {
+    let mut builder = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
+    if !ca_path.trim().is_empty() {
+        let pem = std::fs::read(ca_path.trim()).map_err(|e| format!("Can't read the certificate file: {e}"))?;
+        let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| format!("That certificate file isn't valid PEM: {e}"))?;
+        builder = builder.add_root_certificate(cert);
+    }
+    let conn = Conn {
+        client: builder.build().map_err(|e| e.to_string())?,
+        url: url.trim().trim_end_matches('/').to_string(),
+        password,
+    };
+    let first = send(&conn, "/api/state", None).await?;
+    *state.0.lock().unwrap() = Some(conn);
+    Ok(first)
+}
+
+#[tauri::command]
+async fn api(state: tauri::State<'_, State>, path: String, body: Option<Value>) -> Result<Value, String> {
+    let conn = {
+        let guard = state.0.lock().unwrap();
+        let c = guard.as_ref().ok_or("Not connected.")?;
+        Conn { client: c.client.clone(), url: c.url.clone(), password: c.password.clone() }
+    };
+    send(&conn, &path, body).await
+}
+
+/// Raw bytes (library previews), returned to JS as an ArrayBuffer.
+#[tauri::command]
+async fn api_bytes(state: tauri::State<'_, State>, path: String) -> Result<tauri::ipc::Response, String> {
+    let (client, url, password) = {
+        let guard = state.0.lock().unwrap();
+        let c = guard.as_ref().ok_or("Not connected.")?;
+        (c.client.clone(), c.url.clone(), c.password.clone())
+    };
+    let res = client
+        .get(format!("{url}{path}"))
+        .basic_auth("admin", Some(&password))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("Can't load that file: {e}"))?;
+    Ok(tauri::ipc::Response::new(res.bytes().await.map_err(|e| e.to_string())?.to_vec()))
+}
+
+/// Makes this PC the hub: saves hub.json in the data folder, then (after one Windows permission
+/// prompt) copies this program there and registers a startup task that runs it as `--hub` in the
+/// background, restarting it if it ever stops. Opens the port in Windows Firewall.
+#[tauri::command]
+async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String) -> Result<String, String> {
+    let data = std::path::PathBuf::from(data.trim());
+    if !cfg!(windows) {
+        return Err("On Linux, run crosswind-admin --hub <data folder> as a service instead.".into());
+    }
+    if !data.is_absolute() {
+        return Err("Choose a full folder path, like D:\\Crosswind.".into());
+    }
+    if password.chars().count() < 8 {
+        return Err("Use an admin password of at least 8 characters.".into());
+    }
+    if token.chars().count() < 16 {
+        return Err("Use a player token of at least 16 characters.".into());
+    }
+    if port < 1024 {
+        return Err("Use a port from 1024 to 65535. 8443 is a good choice.".into());
+    }
+    if cert.trim().is_empty() != key.trim().is_empty() {
+        return Err("For HTTPS, choose both the certificate file and its key file.".into());
+    }
+    hub::write_config(&data, &password, &token, port, cert.trim(), key.trim())?;
+
+    let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let hub_exe = data.join("crosswind-hub.exe");
+    let script = format!(
+        "try {{ schtasks /End /TN 'Crosswind Hub' *> $null }} catch {{}}\n\
+         $ErrorActionPreference = 'Stop'\n\
+         Start-Sleep -Seconds 1\n\
+         Copy-Item -LiteralPath '{exe}' -Destination '{hub}' -Force\n\
+         $a = New-ScheduledTaskAction -Execute '{hub}' -Argument '--hub \"{data}\"'\n\
+         $t = New-ScheduledTaskTrigger -AtStartup\n\
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)\n\
+         Register-ScheduledTask -TaskName 'Crosswind Hub' -Action $a -Trigger $t -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null\n\
+         Get-NetFirewallRule -DisplayName 'Crosswind Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n\
+         New-NetFirewallRule -DisplayName 'Crosswind Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} | Out-Null\n\
+         Start-ScheduledTask -TaskName 'Crosswind Hub'\n",
+        exe = q(&exe),
+        hub = q(&hub_exe),
+        data = data.display(),
+    );
+    let ps1 = data.join("setup-hub.ps1");
+    std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
+    let elevate = format!(
+        "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"'",
+        q(&ps1)
+    );
+    let ran = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("powershell").args(["-NoProfile", "-Command", &elevate]).status())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if !ran.success() {
+        return Err("Windows didn't allow the setup. Choose Yes on the permission prompt and try again.".into());
+    }
+    for _ in 0..30 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into()).to_lowercase();
+            return Ok(format!("{}://{host}:{port}", if cert.trim().is_empty() { "http" } else { "https" }));
+        }
+        tokio_sleep(500).await;
+    }
+    Err(format!("The hub was set up but isn't answering on port {port} yet. Check {} for errors.", data.join("hub.log").display()))
+}
+
+async fn tokio_sleep(ms: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
+}
+
+/// The admin app's built web files, so the hub can serve the same interface to browsers at /admin/.
+pub fn admin_assets() -> std::collections::HashMap<String, Vec<u8>> {
+    let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    // Release builds store the files compressed; `get` hands them back decompressed, `iter` doesn't.
+    let keys: Vec<String> = ctx.assets().iter().map(|(k, _)| k.to_string()).collect();
+    let embedded: std::collections::HashMap<String, Vec<u8>> = keys
+        .into_iter()
+        .filter_map(|k| {
+            let bytes = ctx.assets().get(&tauri::utils::assets::AssetKey::from(k.as_str()))?.to_vec();
+            Some((k, bytes))
+        })
+        .collect();
+    if !embedded.is_empty() {
+        return embedded;
+    }
+    // Dev builds don't embed the web files (they load them from the dev server), so read the last `npm run build`.
+    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist");
+    fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut std::collections::HashMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if let (Ok(rel), Ok(bytes)) = (p.strip_prefix(base), std::fs::read(&p)) {
+                out.insert(format!("/{}", rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")), bytes);
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    walk(&dist, &dist, &mut out);
+    out
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(State::default())
+        .invoke_handler(tauri::generate_handler![connect, api, api_bytes, setup_hub])
+        .run(tauri::generate_context!())
+        .expect("error while running Crosswind admin");
+}

@@ -1,0 +1,1100 @@
+//! The Crosswind hub, built into the admin app. Runs headless with `crosswind-admin --hub <data folder>`.
+//!
+//! Everything lives in the data folder: content/, releases/, shots/, state.json, and hub.json.
+use base64::Engine;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const ONLINE_SECS: f64 = 90.0; // three missed check-ins
+// .slide and .link are small JSON files: a built-in message slide, and a web page shown by address.
+const MEDIA: [&str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp4", "webm", "slide", "link"];
+const RESOLUTIONS: [&str; 4] = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
+const MAX_BODY: usize = 64 * 1024;
+const MAX_UPLOAD: usize = 500 * 1024 * 1024; // base64 in JSON, so about 370MB of files per upload
+const MAX_SHOT: usize = 2 * 1024 * 1024;
+const MAX_FAILURES: u32 = 10; // wrong passwords or tokens from one address before it waits
+const LOCKOUT_SECS: f64 = 300.0;
+const MAX_CONNECTIONS: usize = 64; // requests served at once; more get a busy reply
+
+type Res<T> = Result<T, String>;
+
+fn defaults() -> Value {
+    json!({ "fit": "fit", "rotate": 0, "loop": true, "interval": 10, "resolution": "1920x1080", "zoom": 100 })
+}
+
+pub fn sha256(s: &[u8]) -> String {
+    Sha256::digest(s).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn part_ok(p: &str, max: usize) -> bool {
+    let mut c = p.chars();
+    !p.is_empty() && p.len() <= max && c.next().is_some_and(|f| f.is_ascii_alphanumeric()) && c.all(|x| x.is_ascii_alphanumeric() || "._-".contains(x))
+}
+
+fn valid_host(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 63 && h.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn valid_release(rid: &str) -> bool {
+    let Some((name, hash)) = rid.rsplit_once('-') else { return false };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        && hash.len() == 12
+        && hash.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// Content names look like `harbor-grill/lunch`: at most one folder deep.
+fn valid_name(n: &str) -> bool {
+    let parts: Vec<&str> = n.split('/').collect();
+    (1..=2).contains(&parts.len()) && parts.iter().all(|p| part_ok(p, 63))
+}
+
+/// A relative file path inside a content folder. No absolute paths, no "..", no drive letters.
+fn safe_rel(path: &str) -> Res<String> {
+    let norm = path.replace('\\', "/");
+    if norm.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains(':')) {
+        return Err(format!("bad file path {path:?}"));
+    }
+    Ok(norm)
+}
+
+fn is_media(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| MEDIA.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+fn top_files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_file()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
+}
+
+fn is_content(dir: &Path) -> bool {
+    dir.join("index.html").is_file() || top_files(dir).iter().any(|f| is_media(f))
+}
+
+/// Every file under `dir`, as (relative posix path, full path), sorted.
+fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
+    fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                go(base, &p, out);
+            } else if p.is_file() {
+                let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                out.push((rel, p));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn dirs(dir: &Path) -> Vec<String> {
+    fn go(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.push(p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
+                go(base, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(dir, dir, &mut out);
+    out.sort(); // parents sort before their children
+    out
+}
+
+fn mime(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_string()
+}
+
+pub struct Hub {
+    data: PathBuf,
+    password_hash: String,
+    token_hash: String,
+    lock: Mutex<()>, // ponytail: one lock around state.json, fine for dozens of screens
+    content_lock: Mutex<()>, // content folder writes, so a big upload doesn't hold up check-ins
+    failures: Mutex<HashMap<String, (u32, f64)>>, // failed sign-ins per address: count, first failure
+    tls: bool,
+    sessions: Mutex<HashMap<String, f64>>, // browser admin sign-ins: token -> expiry
+    assets: HashMap<String, Vec<u8>>,       // the admin app's web files, for the browser admin
+}
+
+/// A response with headers beyond the usual ones (cookies, redirects, caching).
+struct Reply {
+    status: u16,
+    ctype: &'static str,
+    body: Vec<u8>,
+    headers: Vec<(&'static str, String)>,
+}
+
+const SESSION_SECS: f64 = 12.0 * 3600.0;
+const STAGE: &str = include_str!("../../../player-app/src/stage.html");
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    getrandom::getrandom(&mut buf).expect("the OS random number generator");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A short code for a screen's web player link, easy to type on a TV remote. No 0/O or 1/I/L.
+fn random_code() -> String {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+    let mut buf = [0u8; 8];
+    getrandom::getrandom(&mut buf).expect("the OS random number generator");
+    buf.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+}
+
+/// Which release a screen should show for this day (0 is Monday) and time. Same rules as the player:
+/// the first matching slot wins, overnight slots count from the day they start.
+fn pick(schedule: &Value, main: Option<&str>, day: i64, hhmm: &str, have: &dyn Fn(&str) -> bool) -> Option<String> {
+    for slot in schedule.as_array().into_iter().flatten() {
+        let (Some(start), Some(end), Some(rid)) = (slot["start"].as_str(), slot["end"].as_str(), slot["release"].as_str()) else { continue };
+        let on = |d: i64| slot["days"].as_array().is_some_and(|ds| ds.iter().any(|x| x.as_i64() == Some(d)));
+        let hit = if start < end { on(day) && hhmm >= start && hhmm < end } else { (on(day) && hhmm >= start) || (on((day + 6) % 7) && hhmm < end) };
+        if hit && valid_release(rid) && have(rid) {
+            return Some(rid.to_string());
+        }
+    }
+    main.filter(|r| valid_release(r) && have(r)).map(str::to_string)
+}
+
+impl Hub {
+    pub fn new(data: PathBuf, password_hash: String, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Self {
+        let _ = fs::create_dir_all(data.join("content"));
+        let _ = fs::create_dir_all(data.join("releases"));
+        Hub { data, password_hash, token_hash, lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, sessions: Mutex::new(HashMap::new()), assets }
+    }
+
+    /// Too many wrong passwords or tokens from one address in the last few minutes.
+    fn locked_out(&self, ip: &str) -> bool {
+        let mut f = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        let t = now();
+        f.retain(|_, (_, first)| t - *first < LOCKOUT_SECS);
+        f.get(ip).is_some_and(|(n, _)| *n >= MAX_FAILURES)
+    }
+
+    fn failed(&self, ip: &str) {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).entry(ip.to_string()).or_insert((0, now())).0 += 1;
+        std::thread::sleep(std::time::Duration::from_millis(700)); // slow down guessing
+    }
+
+    fn cookie_flags(&self) -> &'static str {
+        if self.tls { "HttpOnly; SameSite=Strict; Secure; Path=/" } else { "HttpOnly; SameSite=Strict; Path=/" }
+    }
+
+    fn session_ok(&self, token: &str) -> bool {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let t = now();
+        sessions.retain(|_, exp| *exp > t);
+        match sessions.get_mut(token) {
+            Some(exp) => {
+                *exp = t + SESSION_SECS; // stay signed in while in use
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ---------- web player ----------
+
+    fn zip_names(&self, rid: &str) -> Vec<String> {
+        fs::File::open(self.data.join("releases").join(format!("{rid}.zip")))
+            .ok()
+            .and_then(|f| zip::ZipArchive::new(f).ok())
+            .map(|z| z.file_names().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    fn zip_file(&self, rid: &str, name: &str) -> Option<Vec<u8>> {
+        let f = fs::File::open(self.data.join("releases").join(format!("{rid}.zip"))).ok()?;
+        let mut z = zip::ZipArchive::new(f).ok()?;
+        let mut entry = z.by_name(name).ok()?;
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf).ok()?;
+        Some(buf)
+    }
+
+    /// What the stage page needs for a release, read straight from its zip: kind, files, and playlist items.
+    fn release_view(&self, rid: &str) -> (String, Vec<String>, Vec<Value>) {
+        let names = self.zip_names(rid);
+        if names.iter().any(|n| n == "index.html") {
+            return ("page".into(), vec![], vec![]);
+        }
+        let mut files: Vec<String> = names.iter().filter(|n| !n.contains('/') && is_media(n)).cloned().collect();
+        files.sort();
+        let plan: Value = self.zip_file(rid, "playlist.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
+        let mut order: Vec<(String, Option<i64>)> = plan["items"].as_array().into_iter().flatten()
+            .filter_map(|i| Some((i["file"].as_str()?.to_string(), i["seconds"].as_i64())))
+            .filter(|(f, _)| files.contains(f))
+            .collect();
+        for f in &files {
+            if !order.iter().any(|(o, _)| o == f) {
+                order.push((f.clone(), None));
+            }
+        }
+        let items = order.into_iter().map(|(file, secs)| {
+            let ext = file.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let kind = match ext.as_str() { "mp4" | "webm" => "video", "slide" => "slide", "link" => "link", _ => "image" };
+            let mut v = json!({ "file": file, "kind": kind, "seconds": secs.filter(|s| (2..=3600).contains(s)) });
+            if kind == "slide" || kind == "link" {
+                v["data"] = self.zip_file(rid, &file).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
+            }
+            v
+        }).collect();
+        let kind = if files.is_empty() { "none" } else { "playlist" };
+        (kind.into(), files, items)
+    }
+
+    /// The screen that owns a web player code, and the release it should show right now.
+    fn web_screen(&self, state: &Value, code: &str) -> Option<(String, Option<String>)> {
+        use chrono::Datelike;
+        let (host, p) = state["players"].as_object()?.iter().find(|(_, p)| p["web_code"].as_str() == Some(code))?;
+        let now = chrono::Local::now();
+        let have = |r: &str| self.data.join("releases").join(format!("{r}.zip")).is_file();
+        let rid = pick(&p["schedule"], p["release"].as_str(), now.weekday().num_days_from_monday() as i64, &now.format("%H:%M").to_string(), &have);
+        Some((host.clone(), rid))
+    }
+
+    /// A fingerprint of everything that should reload a web player when it changes.
+    fn web_sig(state: &Value, host: &str, rid: &Option<String>) -> String {
+        let p = &state["players"][host];
+        sha256(json!([rid, merged(&p["settings"]), alert_for(state, host)["id"], p["reload"]]).to_string().as_bytes())[..16].to_string()
+    }
+
+    /// A web player counts as a check-in, so it shows up as online in the admin app.
+    fn web_checkin(&self, host: &str, rid: &Option<String>, ip: String) {
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.load();
+        let p = &mut state["players"][host];
+        if !p.is_object() {
+            return;
+        }
+        let mut have: Vec<Value> = p["schedule"].as_array().into_iter().flatten().map(|r| r["release"].clone()).collect();
+        have.push(p["release"].clone());
+        p["seen"] = json!(now());
+        p["ip"] = json!(ip);
+        p["player"] = json!("web");
+        p["version"] = p["release"].clone();
+        p["showing"] = json!(rid);
+        p["have"] = json!(have);
+        p["override"] = json!(false);
+        let _ = self.save(&state);
+    }
+
+    fn web(&self, req: &mut tiny_http::Request) -> Option<Reply> {
+        let url = req.url().to_string();
+        let path = url.split('?').next().unwrap_or("").to_string();
+        let get = *req.method() == tiny_http::Method::Get;
+        let ip = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+        let html = |body: String| Reply { status: 200, ctype: "text/html; charset=utf-8", body: body.into_bytes(), headers: vec![("Cache-Control", "no-store".into())] };
+        let redirect = |to: &str| Reply { status: 302, ctype: "text/plain", body: vec![], headers: vec![("Location", to.to_string())] };
+        let not_found = || Reply { status: 404, ctype: "text/plain", body: b"not found".to_vec(), headers: vec![] };
+
+        if get && (path == "/" || path == "/admin") {
+            return Some(redirect("/admin/"));
+        }
+        if get && path.starts_with("/admin/") {
+            let rel = &path[7..];
+            let key = if rel.is_empty() || !rel.contains('.') { "/index.html".to_string() } else { format!("/{rel}") };
+            return Some(match self.assets.get(&key) {
+                Some(body) => Reply {
+                    status: 200,
+                    ctype: if key.ends_with(".html") { "text/html; charset=utf-8" } else if key.ends_with(".mjs") { "text/javascript" } else { mime(&key) },
+                    body: body.clone(),
+                    headers: vec![("Cache-Control", if key.starts_with("/assets/") { "public, max-age=31536000, immutable".into() } else { "no-store".into() })],
+                },
+                None => not_found(),
+            });
+        }
+        if !get && path == "/api/login" {
+            let mut buf = Vec::new();
+            let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut buf);
+            let b: Value = serde_json::from_slice(&buf).unwrap_or(json!({}));
+            let pw = s(&b["password"]);
+            if self.locked_out(&ip) {
+                return Some(Reply { status: 429, ctype: "application/json", body: br#"{"error":"Too many wrong passwords. Wait 5 minutes and try again."}"#.to_vec(), headers: vec![] });
+            }
+            if pw.is_empty() || !same(&sha256(pw.as_bytes()), &self.password_hash) {
+                self.failed(&ip);
+                return Some(Reply { status: 401, ctype: "application/json", body: br#"{"error":"Wrong password."}"#.to_vec(), headers: vec![] });
+            }
+            let token = random_hex(32);
+            self.sessions.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), now() + SESSION_SECS);
+            log(&self.data, &format!("browser sign-in from {ip}"));
+            return Some(Reply {
+                status: 200,
+                ctype: "application/json",
+                body: br#"{"ok":true}"#.to_vec(),
+                headers: vec![("Set-Cookie", format!("cw_session={token}; {}; Max-Age={}", self.cookie_flags(), SESSION_SECS as u64))],
+            });
+        }
+        if !get && path == "/api/logout" {
+            if let Some(t) = cookie(req, "cw_session") {
+                self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(&t);
+            }
+            return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Set-Cookie", format!("cw_session=; {}; Max-Age=0", self.cookie_flags()))] });
+        }
+        if !(get && path.starts_with("/p/")) {
+            return None;
+        }
+
+        // /p/<code>, /p/<code>/m (poll), /p/<code>/r/<release>/<file>
+        let parts: Vec<&str> = path[3..].splitn(4, '/').collect();
+        let code = parts[0];
+        let state = self.load();
+        let Some((host, rid)) = self.web_screen(&state, code) else { return Some(not_found()) };
+        match parts.as_slice() {
+            [_] => {
+                self.web_checkin(&host, &rid, ip);
+                let state = self.load();
+                let p = &state["players"][&host];
+                let (kind, files, items) = rid.as_deref().map(|r| self.release_view(r)).unwrap_or(("none".into(), vec![], vec![]));
+                let m = json!({
+                    "host": host, "release": rid, "kind": kind, "files": files, "items": items,
+                    "settings": merged(&p["settings"]), "overridden": false,
+                    "slots": p["schedule"].as_array().map_or(0, Vec::len),
+                    "scheduled": rid.is_some() && rid.as_deref() != p["release"].as_str(),
+                    "version": "web", "alert": alert_for(&state, &host), "web": true,
+                    "base": format!("/p/{code}/r/{}/", rid.clone().unwrap_or_default()),
+                    "poll": format!("/p/{code}/m"),
+                    "sig": Self::web_sig(&state, &host, &rid),
+                });
+                Some(html(STAGE.replace("/*MANIFEST*/null", &m.to_string().replace("</", "<\\/"))))
+            }
+            [_, "m"] => {
+                self.web_checkin(&host, &rid, ip);
+                let state = self.load();
+                Some(Reply { status: 200, ctype: "application/json", body: json!({ "sig": Self::web_sig(&state, &host, &rid) }).to_string().into_bytes(), headers: vec![("Cache-Control", "no-store".into())] })
+            }
+            [_, "r", release, file] => {
+                let p = &state["players"][&host];
+                let allowed = p["release"].as_str() == Some(*release) || p["schedule"].as_array().into_iter().flatten().any(|r| r["release"].as_str() == Some(*release));
+                let Ok(rel) = safe_rel(&decode(file)) else { return Some(not_found()) };
+                match Some(()).filter(|_| allowed && valid_release(release)).and_then(|_| self.zip_file(release, &rel)) {
+                    // Release ids are content hashes, so these files never change and the browser can keep them.
+                    Some(body) => Some(Reply { status: 200, ctype: mime(&rel), body, headers: vec![("Cache-Control", "public, max-age=31536000, immutable".into())] }),
+                    None => Some(not_found()),
+                }
+            }
+            _ => Some(not_found()),
+        }
+    }
+
+    fn content(&self) -> PathBuf {
+        self.data.join("content")
+    }
+
+    fn load(&self) -> Value {
+        let v: Value = fs::read_to_string(self.data.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+        if v["players"].is_object() { v } else { json!({ "players": {} }) }
+    }
+
+    fn save(&self, state: &Value) -> Res<()> {
+        let tmp = self.data.join("state.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(state).unwrap()).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, self.data.join("state.json")).map_err(|e| e.to_string())
+    }
+
+    /// Folders you can assign: a web page (has index.html) or a playlist (has images or videos).
+    fn content_names(&self) -> Vec<String> {
+        let root = self.content();
+        let mut names: Vec<String> = Vec::new();
+        for rel in dirs(&root) {
+            if names.iter().any(|n| rel.starts_with(&format!("{n}/"))) {
+                continue; // a subfolder of content you can already assign
+            }
+            if is_content(&root.join(&rel)) {
+                names.push(rel);
+            }
+        }
+        names
+    }
+
+    /// Zips a content folder into releases/. Same files give the same id, so re-pushing is a no-op.
+    fn snapshot(&self, name: &str) -> Res<String> {
+        let files = walk(&self.content().join(name));
+        let mut h = Sha256::new();
+        for (rel, path) in &files {
+            let data = fs::read(path).map_err(|e| e.to_string())?;
+            h.update(format!("{rel}\0{}\0", data.len()).as_bytes());
+            h.update(&data);
+        }
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        let rid = format!("{slug}-{}", &hex[..12]);
+        let out = self.data.join("releases").join(format!("{rid}.zip"));
+        if !out.exists() {
+            let tmp = out.with_extension("tmp");
+            let file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for (rel, path) in &files {
+                zip.start_file(rel.as_str(), opts).map_err(|e| e.to_string())?;
+                std::io::copy(&mut fs::File::open(path).map_err(|e| e.to_string())?, &mut zip).map_err(|e| e.to_string())?;
+            }
+            zip.finish().map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+        }
+        Ok(rid)
+    }
+
+    fn snapshot_schedule(&self, p: &mut Value) -> Res<()> {
+        let mut slots = p["schedule"].as_array().cloned().unwrap_or_default();
+        for slot in &mut slots {
+            slot["release"] = json!(self.snapshot(&s(&slot["content"]))?);
+        }
+        p["schedule"] = json!(slots);
+        Ok(())
+    }
+
+    fn library(&self, state: &Value) -> Value {
+        let mut used: Map<String, Value> = Map::new();
+        for (h, p) in state["players"].as_object().into_iter().flatten() {
+            if let Some(c) = p["content"].as_str() {
+                used.entry(c).or_insert(json!([])).as_array_mut().unwrap().push(json!(h));
+            }
+        }
+        let items: Vec<Value> = self
+            .content_names()
+            .into_iter()
+            .map(|name| {
+                let d = self.content().join(&name);
+                let files = walk(&d);
+                let meta: Vec<fs::Metadata> = files.iter().filter_map(|(_, p)| p.metadata().ok()).collect();
+                let modified = meta.iter().filter_map(|m| m.modified().ok()?.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).fold(0.0, f64::max);
+                let mut users = used.get(&name).cloned().unwrap_or(json!([]));
+                users.as_array_mut().unwrap().sort_by_key(|v| s(v));
+                json!({
+                    "name": name,
+                    "kind": if d.join("index.html").is_file() { "page" } else { "playlist" },
+                    "files": files.len(),
+                    "bytes": meta.iter().map(|m| m.len()).sum::<u64>(),
+                    "modified": modified,
+                    "media": top_files(&d).into_iter().filter(|f| is_media(f)).collect::<Vec<_>>(),
+                    "used_by": users,
+                })
+            })
+            .collect();
+        json!({ "items": items })
+    }
+
+    /// Creates or updates a content folder from uploaded files. Builds it aside, then swaps it in.
+    fn put_content(&self, b: &Value, names: &[String]) -> Res<String> {
+        let name = s(&b["name"]).trim().trim_matches('/').to_string();
+        if !valid_name(&name) {
+            return Err("Name content with letters, numbers, dots, dashes, and underscores, at most one folder deep, like harbor-grill/lunch.".into());
+        }
+        if names.iter().any(|n| n.starts_with(&format!("{name}/")) || name.starts_with(&format!("{n}/"))) {
+            return Err(format!("{name} would overlap other content. Pick a different name."));
+        }
+        let files = b["files"].as_array().filter(|f| !f.is_empty()).ok_or("Add at least one file.")?;
+        let stamp = random_hex(8);
+        let stage = self.data.join(format!("upload-{stamp}"));
+        let old = self.data.join(format!("upload-{stamp}-old"));
+        let dest = self.content().join(&name);
+        let result = (|| -> Res<()> {
+            if !b["replace"].as_bool().unwrap_or(false) && dest.is_dir() {
+                for (rel, path) in walk(&dest) {
+                    let out = stage.join(&rel);
+                    fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+                    fs::copy(&path, &out).map_err(|e| e.to_string())?;
+                }
+            }
+            fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+            for f in files {
+                let out = stage.join(safe_rel(&s(&f["path"]))?);
+                let data = base64::engine::general_purpose::STANDARD.decode(s(&f["data"])).map_err(|_| "An uploaded file arrived damaged. Try again.".to_string())?;
+                fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+                fs::write(&out, data).map_err(|e| e.to_string())?;
+            }
+            if !is_content(&stage) {
+                return Err("Content needs an index.html, or images or videos in the top folder.".into());
+            }
+            fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+            if dest.exists() {
+                fs::rename(&dest, &old).map_err(|e| e.to_string())?;
+            }
+            fs::rename(&stage, &dest).map_err(|e| {
+                let _ = fs::rename(&old, &dest); // put the old version back
+                e.to_string()
+            })
+        })();
+        let _ = fs::remove_dir_all(&stage);
+        let _ = fs::remove_dir_all(&old);
+        result.map(|_| name)
+    }
+
+    fn delete_content(&self, state: &Value, name: &str, names: &[String]) -> Res<()> {
+        if !names.iter().any(|n| n == name) {
+            return Err(format!("unknown content {name:?}"));
+        }
+        let users: Vec<&String> = state["players"].as_object().into_iter().flatten().filter(|(_, p)| p["content"] == name).map(|(h, _)| h).collect();
+        if !users.is_empty() {
+            return Err(format!("{name} is on {}. Push other content to those screens first.", users.iter().map(|h| h.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        let dir = self.content().join(name);
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        if let Some(parent) = dir.parent() {
+            if parent != self.content() && fs::read_dir(parent).map(|mut d| d.next().is_none()).unwrap_or(false) {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_file(&self, name: &str, path: &str, names: &[String]) -> Res<()> {
+        if !names.iter().any(|n| n == name) {
+            return Err(format!("unknown content {name:?}"));
+        }
+        let f = self.content().join(name).join(safe_rel(path)?);
+        if !f.is_file() {
+            return Err(format!("{path} isn't in {name}"));
+        }
+        let data = fs::read(&f).map_err(|e| e.to_string())?;
+        fs::remove_file(&f).map_err(|e| e.to_string())?;
+        if !is_content(&self.content().join(name)) {
+            let _ = fs::write(&f, data);
+            return Err(format!("That's the last file {name} can show. Delete the whole item instead."));
+        }
+        Ok(())
+    }
+
+    fn act(&self, state: &mut Value, action: &str, host: &str, b: &Value, names: &[String]) -> Res<()> {
+        if action == "forget" {
+            state["players"].as_object_mut().unwrap().remove(host);
+            let _ = fs::remove_file(self.data.join("shots").join(format!("{host}.jpg")));
+            return Ok(());
+        }
+        let p = &mut state["players"][host];
+        match action {
+            "push" => {
+                let name = b["content"].as_str().filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(|| s(&p["content"]));
+                if !names.contains(&name) {
+                    return Err(format!("unknown content {name:?}"));
+                }
+                let rid = self.snapshot(&name)?;
+                if p["release"].as_str() != Some(rid.as_str()) {
+                    if p["release"].is_string() {
+                        let mut hist = p["history"].as_array().cloned().unwrap_or_default();
+                        hist.push(json!({ "release": p["release"], "content": p["content"] }));
+                        let skip = hist.len().saturating_sub(10);
+                        p["history"] = json!(hist.split_off(skip));
+                    }
+                    p["release"] = json!(rid);
+                    p["content"] = json!(name);
+                }
+                self.snapshot_schedule(p)?;
+            }
+            "rollback" => {
+                let prev = p["history"].as_array_mut().and_then(|h| h.pop()).ok_or(format!("{host} has nothing to roll back to"))?;
+                p["release"] = prev["release"].clone();
+                p["content"] = prev["content"].clone();
+            }
+            "reload" => p["reload"] = json!(p["reload"].as_i64().unwrap_or(0) + 1),
+            "screenshot" => p["shot_request"] = json!(p["shot_request"].as_i64().unwrap_or(0) + 1),
+            "edit" => {
+                for key in ["label", "location", "group"] {
+                    if b.get(key).is_some() {
+                        p[key] = json!(s(&b[key]).trim().chars().take(80).collect::<String>());
+                    }
+                }
+                if b.get("settings").is_some() {
+                    p["settings"] = clean_settings(&p["settings"], &b["settings"])?;
+                }
+                if b.get("schedule").is_some() {
+                    p["schedule"] = clean_schedule(&b["schedule"], names)?;
+                    self.snapshot_schedule(p)?;
+                }
+            }
+            _ => return Err("not found".into()),
+        }
+        Ok(())
+    }
+
+    fn state_view(&self) -> Value {
+        let state = self.load();
+        let t = now();
+        let names = self.content_names();
+        let mut players: Vec<Value> = state["players"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(h, p)| {
+                let mut v = p.clone();
+                let have: Vec<String> = p["have"].as_array().into_iter().flatten().map(s).collect();
+                let slots = p["schedule"].as_array().cloned().unwrap_or_default();
+                v["host"] = json!(h);
+                v["settings"] = merged(&p["settings"]);
+                v["schedule"] = json!(slots);
+                v["online"] = json!(t - p["seen"].as_f64().unwrap_or(0.0) < ONLINE_SECS);
+                v["synced"] = json!(p["version"] == p["release"] && slots.iter().all(|r| have.contains(&s(&r["release"]))));
+                let rid = p["showing"].as_str().or(p["version"].as_str());
+                v["showing_content"] = if rid.is_some() && rid == p["release"].as_str() {
+                    p["content"].clone()
+                } else {
+                    slots.iter().find(|r| r["release"].as_str() == rid).map(|r| r["content"].clone()).unwrap_or(Value::Null)
+                };
+                v
+            })
+            .collect();
+        players.sort_by_key(|p| s(&p["host"]));
+        json!({ "players": players, "content": names, "now": t, "alert": state["alert"] })
+    }
+
+    fn checkin(&self, b: &Value, ip: String) -> Res<Value> {
+        let host = s(&b["host"]);
+        if !valid_host(&host) {
+            return Err("bad host name".into());
+        }
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.load();
+        if !state["players"][&host].is_object() {
+            state["players"][&host] = json!({});
+        }
+        let alert = alert_for(&state, &host);
+        let p = &mut state["players"][&host];
+        p["seen"] = json!(now());
+        p["ip"] = json!(ip);
+        p["version"] = b["version"].as_str().map(|v| json!(v.chars().take(100).collect::<String>())).unwrap_or(Value::Null);
+        p["uptime"] = json!(b["uptime"].as_f64().unwrap_or(0.0));
+        p["override"] = json!(b["override"].as_bool().unwrap_or(false));
+        p["player"] = json!(s(&b["player"]).chars().take(40).collect::<String>());
+        p["showing"] = b["showing"].as_str().filter(|r| valid_release(r)).map(|r| json!(r)).unwrap_or(Value::Null);
+        p["have"] = json!(b["have"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).filter(|r| valid_release(r)).take(50).collect::<Vec<_>>());
+        let reply = json!({
+            "release": p["release"],
+            "reload": p["reload"].as_i64().unwrap_or(0),
+            "settings": merged(&p["settings"]),
+            "schedule": p["schedule"].as_array().into_iter().flatten().map(|r| json!({ "days": r["days"], "start": r["start"], "end": r["end"], "release": r["release"] })).collect::<Vec<_>>(),
+            "shot": p["shot_request"].as_i64().unwrap_or(0),
+            "alert": alert,
+        });
+        self.save(&state)?;
+        Ok(reply)
+    }
+
+    fn admin_post(&self, path: &str, b: &Value) -> Res<Value> {
+        if path == "/api/content/put" {
+            // Writing an upload can take a while; screens keep checking in meanwhile.
+            let _c = self.content_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let name = self.put_content(b, &self.content_names())?;
+            log(&self.data, &format!("put {name}"));
+            return Ok(json!({ "ok": true, "name": name }));
+        }
+        let _c = matches!(path, "/api/content/delete" | "/api/content/remove-file").then(|| self.content_lock.lock().unwrap_or_else(PoisonError::into_inner));
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.load();
+        let names = self.content_names();
+        let host = s(&b["host"]);
+        let action = &path[5..];
+        let mut reply = json!({ "ok": true });
+        match path {
+            "/api/content/delete" => self.delete_content(&state, &s(&b["name"]), &names)?,
+            "/api/content/remove-file" => self.remove_file(&s(&b["name"]), &s(&b["path"]), &names)?,
+            "/api/alert" => state["alert"] = clean_alert(b, &state)?,
+            "/api/webcode" => {
+                let p = &mut state["players"][&host];
+                if !p.is_object() {
+                    return Err(format!("unknown player {host:?}"));
+                }
+                if b["reset"].as_bool().unwrap_or(false) || !p["web_code"].is_string() {
+                    p["web_code"] = json!(random_code());
+                }
+                reply["code"] = p["web_code"].clone();
+            }
+            "/api/alert/clear" => {
+                state.as_object_mut().unwrap().remove("alert");
+            }
+            _ if action == "add" => {
+                if !valid_host(&host) {
+                    return Err("Use the screen's hostname: letters, numbers, dots, dashes, and underscores.".into());
+                }
+                if state["players"][&host].is_object() {
+                    return Err(format!("{host} is already on the list"));
+                }
+                state["players"][&host] = json!({});
+                self.act(&mut state, "edit", &host, b, &names)?;
+            }
+            _ if host == "*" => {
+                if !["push", "reload", "screenshot"].contains(&action) {
+                    return Err(format!("{action} works on one player at a time"));
+                }
+                let hosts: Vec<String> = state["players"].as_object().unwrap().keys().cloned().collect();
+                for h in hosts {
+                    if action != "push" || state["players"][&h]["content"].is_string() {
+                        self.act(&mut state, action, &h, &json!({}), &names)?;
+                    }
+                }
+            }
+            _ if state["players"][&host].is_object() => self.act(&mut state, action, &host, b, &names)?,
+            _ => return Err(format!("unknown player {host:?}")),
+        }
+        self.save(&state)?;
+        log(&self.data, &format!("{action} {host} {}", s(&b["content"])));
+        Ok(reply)
+    }
+
+    fn save_shot(&self, host: &str, data: &[u8]) -> Res<()> {
+        if !valid_host(host) || data.is_empty() || !data.starts_with(&[0xFF, 0xD8]) {
+            return Err("screenshots must be JPEG".into());
+        }
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.load();
+        if !state["players"][host].is_object() {
+            return Err(format!("unknown player {host:?}"));
+        }
+        let dir = self.data.join("shots");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(dir.join(format!("{host}.tmp")), data).map_err(|e| e.to_string())?;
+        fs::rename(dir.join(format!("{host}.tmp")), dir.join(format!("{host}.jpg"))).map_err(|e| e.to_string())?;
+        state["players"][host]["shot_at"] = json!(now());
+        self.save(&state)
+    }
+
+    fn respond(&self, mut req: tiny_http::Request) {
+        let Reply { status, ctype, body, headers } = self.web(&mut req).unwrap_or_else(|| {
+            let (status, ctype, body) = self.route(&mut req);
+            Reply { status, ctype, body, headers: vec![("Cache-Control", "no-store".into())] }
+        });
+        let from_browser_admin = req.headers().iter().any(|h| h.field.equiv("X-Crosswind"));
+        let path = req.url().to_string();
+        let quiet = path == "/api/checkin" || path.starts_with("/api/shot?") && *req.method() == tiny_http::Method::Post;
+        if status >= 400 || !quiet {
+            log(&self.data, &format!("{} {path} {status}", req.method()));
+        }
+        let mut res = tiny_http::Response::from_data(body)
+            .with_status_code(status)
+            .with_header(tiny_http::Header::from_bytes("Content-Type", ctype).unwrap())
+            .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+        for (k, v) in headers {
+            res = res.with_header(tiny_http::Header::from_bytes(k, v.as_bytes()).unwrap());
+        }
+        // The browser admin signs in with its own form, so don't pop up the browser's password box.
+        if status == 401 && !from_browser_admin {
+            res = res.with_header(tiny_http::Header::from_bytes("WWW-Authenticate", "Basic realm=\"Crosswind\"").unwrap());
+        }
+        let _ = req.respond(res);
+    }
+
+    fn route(&self, req: &mut tiny_http::Request) -> (u16, &'static str, Vec<u8>) {
+        let header = |name: &'static str| req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+        let (auth, token) = (header("Authorization"), header("X-Crosswind-Token"));
+        let ip = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+        // Only passwords count toward the lockout. Tokens are long and random, and a screen with an
+        // old token behind the same router shouldn't lock out the rest of the site.
+        let basic = auth.starts_with("Basic ");
+        if basic && self.locked_out(&ip) {
+            return (429, "application/json", br#"{"error":"Too many wrong passwords. Wait 5 minutes and try again."}"#.to_vec());
+        }
+        let admin_pw = auth
+            .strip_prefix("Basic ")
+            .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|b| b.split_once(':').map(|(_, pw)| pw.to_string()))
+            .is_some_and(|pw| !pw.is_empty() && same(&sha256(pw.as_bytes()), &self.password_hash));
+        let admin = admin_pw
+            // Browser admin: a session cookie, plus a custom header on changes, which other sites can't send.
+            || (cookie(req, "cw_session").is_some_and(|t| self.session_ok(&t))
+                && (*req.method() == tiny_http::Method::Get || header("X-Crosswind") == "1"));
+        let player = !token.is_empty() && same(&sha256(token.as_bytes()), &self.token_hash);
+        if basic && !admin_pw {
+            self.failed(&ip);
+        }
+        let url = req.url().to_string();
+        let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+        let q = |k: &str| query.split('&').find_map(|kv| kv.split_once('=').filter(|(key, _)| *key == k).map(|(_, v)| decode(v))).unwrap_or_default();
+        let json_reply = |r: Res<Value>| match r {
+            Ok(v) => (200, "application/json", v.to_string().into_bytes()),
+            Err(e) if e == "not found" => (404, "application/json", json!({ "error": e }).to_string().into_bytes()),
+            Err(e) => (400, "application/json", json!({ "error": e }).to_string().into_bytes()),
+        };
+        let unauthorized = (401, "application/json", b"{}".to_vec());
+        let forbidden = (403, "application/json", br#"{"error":"bad token"}"#.to_vec());
+        let not_found = |msg: &str| (404, "application/json", json!({ "error": msg }).to_string().into_bytes());
+        let limit = if path == "/api/content/put" { MAX_UPLOAD } else if path == "/api/shot" { MAX_SHOT } else { MAX_BODY };
+        let body = if *req.method() == tiny_http::Method::Post {
+            let mut buf = Vec::new();
+            if req.body_length().is_some_and(|n| n > limit) || req.as_reader().take(limit as u64 + 1).read_to_end(&mut buf).is_err() || buf.len() > limit {
+                return (400, "application/json", br#"{"error":"request too large"}"#.to_vec());
+            }
+            buf
+        } else {
+            Vec::new()
+        };
+        let parsed = || -> Res<Value> {
+            let v: Value = if body.is_empty() { json!({}) } else { serde_json::from_slice(&body).map_err(|_| "bad JSON".to_string())? };
+            if v.is_object() { Ok(v) } else { Err("bad JSON".into()) }
+        };
+
+        match (req.method().as_str(), path) {
+            ("GET", "/api/state") if admin => json_reply(Ok(self.state_view())),
+            ("GET", "/api/library") if admin => json_reply(Ok(self.library(&self.load()))),
+            ("GET", "/api/content/file") if admin => {
+                let (name, file) = (q("name"), q("path"));
+                match safe_rel(&file) {
+                    Ok(rel) if self.content_names().contains(&name) && self.content().join(&name).join(&rel).is_file() => {
+                        (200, mime(&rel), fs::read(self.content().join(&name).join(&rel)).unwrap_or_default())
+                    }
+                    _ => not_found("no such file"),
+                }
+            }
+            ("GET", "/api/shot") if admin => {
+                let host = q("host");
+                let f = self.data.join("shots").join(format!("{host}.jpg"));
+                if valid_host(&host) && f.is_file() { (200, "image/jpeg", fs::read(f).unwrap_or_default()) } else { not_found("no screenshot yet") }
+            }
+            ("GET", p) if p.starts_with("/releases/") && p.ends_with(".zip") => {
+                if !player {
+                    return forbidden;
+                }
+                let rid = &p[10..p.len() - 4];
+                let f = self.data.join("releases").join(format!("{rid}.zip"));
+                if valid_release(rid) && f.is_file() { (200, "application/zip", fs::read(f).unwrap_or_default()) } else { not_found("no such release") }
+            }
+            ("POST", "/api/checkin") => {
+                if !player {
+                    return forbidden;
+                }
+                let ip = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+                json_reply(parsed().and_then(|b| self.checkin(&b, ip)))
+            }
+            ("POST", "/api/shot") => {
+                if !player {
+                    return forbidden;
+                }
+                json_reply(self.save_shot(&q("host"), &body).map(|_| json!({ "ok": true })))
+            }
+            ("POST", p) if p.starts_with("/api/") && p != "/api/checkin" => {
+                if !admin {
+                    return unauthorized;
+                }
+                const ACTIONS: [&str; 13] = [
+                    "/api/alert", "/api/alert/clear", "/api/webcode",
+                    "/api/push", "/api/rollback", "/api/reload", "/api/forget", "/api/add", "/api/edit", "/api/screenshot",
+                    "/api/content/put", "/api/content/delete", "/api/content/remove-file",
+                ];
+                if !ACTIONS.contains(&p) {
+                    return not_found("not found");
+                }
+                json_reply(parsed().and_then(|b| self.admin_post(p, &b)))
+            }
+            ("GET", p) if p.starts_with("/api/") && !admin => unauthorized,
+            _ => not_found("not found"),
+        }
+    }
+}
+
+/// The emergency message this screen should show, if any: one for every screen, or for its group.
+fn alert_for(state: &Value, host: &str) -> Value {
+    let a = &state["alert"];
+    let group = s(&a["group"]);
+    if a.is_object() && (group.is_empty() || state["players"][host]["group"].as_str() == Some(group.as_str())) {
+        a.clone()
+    } else {
+        Value::Null
+    }
+}
+
+fn clean_alert(b: &Value, state: &Value) -> Res<Value> {
+    let title = s(&b["title"]).trim().to_string();
+    if title.is_empty() || title.chars().count() > 80 {
+        return Err("Give the message a headline of up to 80 characters.".into());
+    }
+    let text = s(&b["text"]).trim().to_string();
+    if text.chars().count() > 300 {
+        return Err("Keep the message under 300 characters.".into());
+    }
+    let level = s(&b["level"]);
+    if !["info", "warning", "emergency"].contains(&level.as_str()) {
+        return Err("level must be info, warning, or emergency".into());
+    }
+    let group = s(&b["group"]).trim().to_string();
+    if !group.is_empty() && !state["players"].as_object().into_iter().flatten().any(|(_, p)| p["group"].as_str() == Some(group.as_str())) {
+        return Err(format!("No screens are in the group {group:?}."));
+    }
+    Ok(json!({ "id": format!("{:.0}", now() * 1000.0), "title": title, "text": text, "level": level, "group": group, "at": now() }))
+}
+
+fn merged(settings: &Value) -> Value {
+    let mut out = defaults();
+    for (k, v) in settings.as_object().into_iter().flatten() {
+        out[k] = v.clone();
+    }
+    out
+}
+
+fn clean_settings(existing: &Value, incoming: &Value) -> Res<Value> {
+    let mut s = merged(existing);
+    for (k, v) in incoming.as_object().into_iter().flatten() {
+        s[k] = v.clone();
+    }
+    if !["fit", "fill", "stretch"].contains(&s["fit"].as_str().unwrap_or("")) {
+        return Err("fit must be fit, fill, or stretch".into());
+    }
+    if ![Some(0), Some(90), Some(180), Some(270)].contains(&s["rotate"].as_i64()) || !s["rotate"].is_i64() {
+        return Err("rotate must be 0, 90, 180, or 270".into());
+    }
+    if !s["loop"].is_boolean() {
+        return Err("loop must be true or false".into());
+    }
+    if !s["interval"].as_i64().is_some_and(|i| (2..=3600).contains(&i)) || !s["interval"].is_i64() {
+        return Err("image duration must be 2 to 3600 seconds".into());
+    }
+    if !RESOLUTIONS.contains(&s["resolution"].as_str().unwrap_or("")) {
+        return Err(format!("resolution must be one of {}", RESOLUTIONS.join(", ")));
+    }
+    if !s["zoom"].as_i64().is_some_and(|z| (50..=150).contains(&z)) || !s["zoom"].is_i64() {
+        return Err("zoom must be 50 to 150 percent".into());
+    }
+    let keys = ["fit", "rotate", "loop", "interval", "resolution", "zoom"];
+    Ok(Value::Object(keys.iter().map(|k| (k.to_string(), s[*k].clone())).collect()))
+}
+
+/// Time slots: days (0 is Monday), start and end as HH:MM, and the content to show.
+fn clean_schedule(rules: &Value, names: &[String]) -> Res<Value> {
+    let rules = rules.as_array().filter(|r| r.len() <= 24).ok_or("A schedule can have up to 24 time slots.")?;
+    let time_ok = |t: &str| t.len() == 5 && t.as_bytes()[2] == b':' && t[..2].parse::<u8>().is_ok_and(|h| h < 24) && t[3..].parse::<u8>().is_ok_and(|m| m < 60);
+    let mut out = Vec::new();
+    for r in rules {
+        let mut days: Vec<i64> = r["days"].as_array().into_iter().flatten().filter_map(|d| d.as_i64()).collect();
+        days.sort();
+        days.dedup();
+        if days.is_empty() || days.iter().any(|d| !(0..7).contains(d)) || r["days"].as_array().is_some_and(|d| d.len() != d.iter().filter(|x| x.is_i64()).count()) {
+            return Err("Pick at least one day for each time slot.".into());
+        }
+        let (start, end) = (s(&r["start"]), s(&r["end"]));
+        if !time_ok(&start) || !time_ok(&end) || start == end {
+            return Err("Each time slot needs different start and end times, like 06:00 to 11:00.".into());
+        }
+        let content = s(&r["content"]);
+        if !names.contains(&content) {
+            return Err(format!("unknown content {content:?}"));
+        }
+        out.push(json!({ "days": days, "start": start, "end": end, "content": content }));
+    }
+    Ok(json!(out))
+}
+
+/// Compares two hashes without an early exit, so timing doesn't hint at how much matched.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn cookie(req: &tiny_http::Request, name: &str) -> Option<String> {
+    let raw = req.headers().iter().find(|h| h.field.equiv("Cookie"))?.value.as_str().to_string();
+    raw.split(';').find_map(|kv| kv.trim().strip_prefix(&format!("{name}=")).map(str::to_string)).filter(|v| !v.is_empty())
+}
+
+fn decode(v: &str) -> String {
+    let b = v.replace('+', " ");
+    let b = b.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
+            (b'%', Some(x)) => {
+                out.push(x);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn log(data: &Path, line: &str) {
+    use std::io::Write;
+    let stamp = chrono_like_now();
+    eprintln!("{stamp} {line}");
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(data.join("hub.log")) {
+        let _ = writeln!(f, "{stamp} {line}");
+    }
+}
+
+fn chrono_like_now() -> String {
+    format!("{:.0}", now()) // ponytail: unix seconds in the log; swap for a formatted time if people read it often
+}
+
+/// hub.json in the data folder: hashed password and token, port, and optional TLS files.
+pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &str, key: &str) -> Res<()> {
+    fs::create_dir_all(data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
+    let cfg = json!({ "password_sha256": sha256(password.as_bytes()), "token_sha256": sha256(token.as_bytes()), "port": port, "cert": cert, "key": key });
+    fs::write(data.join("hub.json"), serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())
+}
+
+/// Runs the hub until the process ends. CROSSWIND_PASSWORD, CROSSWIND_TOKEN, and CROSSWIND_PORT override hub.json.
+pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
+    let cfg: Value = fs::read_to_string(data.join("hub.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let password_hash = env("CROSSWIND_PASSWORD").map(|p| sha256(p.as_bytes())).unwrap_or_else(|| s(&cfg["password_sha256"]));
+    let token_hash = env("CROSSWIND_TOKEN").map(|t| sha256(t.as_bytes())).unwrap_or_else(|| s(&cfg["token_sha256"]));
+    if password_hash.is_empty() || token_hash.is_empty() {
+        return Err(format!("No hub settings in {}. Set this PC up as the hub from Crosswind Admin first.", data.display()));
+    }
+    let port: u16 = env("CROSSWIND_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
+    let server = if !s(&cfg["cert"]).is_empty() {
+        let read = |k: &str| fs::read(s(&cfg[k])).map_err(|e| format!("Can't read the {k} file: {e}"));
+        tiny_http::Server::https(("0.0.0.0", port), tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })
+    } else {
+        tiny_http::Server::http(("0.0.0.0", port))
+    }
+    .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
+    let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty()));
+    log(&data, &format!("Crosswind hub serving {} on port {port}", data.display()));
+    let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for req in server.incoming_requests() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if busy.load(SeqCst) >= MAX_CONNECTIONS {
+            let _ = req.respond(tiny_http::Response::from_string("busy").with_status_code(503));
+            continue;
+        }
+        struct Slot(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, SeqCst); // runs even if the request panics
+            }
+        }
+        busy.fetch_add(1, SeqCst);
+        let (hub, slot) = (hub.clone(), Slot(busy.clone()));
+        std::thread::spawn(move || {
+            let _slot = slot;
+            hub.respond(req);
+        });
+    }
+    Ok(())
+}
