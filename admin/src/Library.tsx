@@ -12,25 +12,26 @@ const kindLabel = (i: Item) => (i.kind === "page" ? `Web page, ${i.files} files`
 const stamp = () => Date.now().toString(36);
 
 /** Reads picked files for upload. PDFs become one image per page, since menus usually arrive as PDFs. */
-async function prepareFiles(list: FileList, folder: boolean): Promise<Upload[]> {
+async function prepareFiles(list: File[], folder: boolean): Promise<Upload[]> {
   const files = [...list];
   const pdfs = files.filter((f) => /\.pdf$/i.test(f.name));
   const rest = files.filter((f) => !/\.pdf$/i.test(f.name));
   const out: Upload[] = [];
   if (rest.length) {
-    const dt = new DataTransfer();
-    rest.forEach((f) => dt.items.add(f));
-    out.push(...(await readFiles(dt.files, folder)));
+    out.push(...(await readFiles(rest, folder)));
   }
   if (pdfs.length) {
     const { pdfToImages } = await import("./pdf");
     for (const f of pdfs) out.push(...(await pdfToImages(f)));
   }
+  // A web page needs an index.html, so a lone HTML file becomes one.
+  const pages = out.filter((u) => /\.html?$/i.test(u.path));
+  if (pages.length === 1 && !out.some((u) => u.path === "index.html")) pages[0].path = "index.html";
   return out;
 }
 
 /** Lets files dragged from Explorer land on an element; it gets an outline while they hover. */
-function useDrop(onFiles: (list: FileList) => void) {
+function useDrop(onFiles: (list: File[]) => void) {
   const [over, setOver] = useState(false);
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
   return {
@@ -48,19 +49,20 @@ function useDrop(onFiles: (list: FileList) => void) {
         if (!hasFiles(e)) return;
         e.preventDefault();
         setOver(false);
-        if (e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
+        if (e.dataTransfer.files.length) onFiles([...e.dataTransfer.files]);
       },
     },
   };
 }
 
 /** Hidden file inputs behind two buttons: pick files, or pick a whole folder. */
-function Pickers({ onPick, filesLabel = "Choose files", folderLabel = "Choose folder" }: { onPick: (f: FileList, folder: boolean) => void; filesLabel?: string; folderLabel?: string | null }) {
+function Pickers({ onPick, filesLabel = "Choose files", folderLabel = "Choose folder" }: { onPick: (f: File[], folder: boolean) => void; filesLabel?: string; folderLabel?: string | null }) {
   const files = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   useEffect(() => folder.current?.setAttribute("webkitdirectory", ""), []);
   const pick = (folderPick: boolean) => (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files?.length) onPick(e.target.files, folderPick);
+    // Copy the files out first: clearing the input below empties its live file list.
+    if (e.target.files?.length) onPick([...e.target.files], folderPick);
     e.target.value = "";
   };
   return (
@@ -75,10 +77,10 @@ function Pickers({ onPick, filesLabel = "Choose files", folderLabel = "Choose fo
 
 type Kind = "files" | "slide" | "link";
 
-function NewContent({ onClose, onNext, onDone, say, dropped }: { onClose: () => void; onNext: (name: string, kind: "slide" | "link") => void; onDone: (name: string) => void; say: Say; dropped?: FileList }) {
+function NewContent({ onClose, onNext, onDone, say, dropped }: { onClose: () => void; onNext: (name: string, kind: "slide" | "link") => void; onDone: (name: string) => void; say: Say; dropped?: File[] }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<Kind>("files");
-  const [picked, setPicked] = useState<{ list: FileList; folder: boolean } | null>(dropped ? { list: dropped, folder: false } : null);
+  const [picked, setPicked] = useState<{ list: File[]; folder: boolean } | null>(dropped ? { list: dropped, folder: false } : null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -106,7 +108,7 @@ function NewContent({ onClose, onNext, onDone, say, dropped }: { onClose: () => 
       <form className="modal-body" onSubmit={submit} noValidate>
         <Seg label="What are you adding?" value={kind} onChange={(k) => { setKind(k); setError(""); }} options={[["files", "Files"], ["slide", "Message slide"], ["link", "Web link"]]} />
         <p className="hint">
-          {kind === "files" ? "Images, videos, and PDFs make a playlist, and each PDF page becomes a slide. A folder with an index.html makes a web page."
+          {kind === "files" ? "Images, videos, and PDFs make a playlist, and each PDF page becomes a slide. An HTML file, or a folder with an index.html, makes a web page."
             : kind === "slide" ? "A slide with a headline, text, colors, and an optional logo. Add more slides or images to the playlist later."
             : "A live web page shown by its address, like a weather page or published Google Slides."}
         </p>
@@ -179,7 +181,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
     setBusy("");
   }
 
-  async function addFiles(list: FileList) {
+  async function addFiles(list: File[]) {
     setBusy("Uploading…");
     try {
       const files = await prepareFiles(list, false);
@@ -283,7 +285,7 @@ function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose }: { item
   const [busy, setBusy] = useState("");
   const names = (hosts: string[]) => hosts.map((h) => hub.players.find((p) => p.host === h)?.label || h).join(", ");
 
-  async function upload(list: FileList, folder: boolean, replace: boolean) {
+  async function upload(list: File[], folder: boolean, replace: boolean) {
     setBusy(replace ? "Replacing…" : "Uploading…");
     try {
       await putContent(item.name, await prepareFiles(list, folder), replace);
@@ -390,7 +392,7 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
   const [selected, setSelected] = useState(demoParam("select") ?? "");
   const [adding, setAdding] = useState(demoParam("open") === "new");
   const [creating, setCreating] = useState<{ name: string; kind: "slide" | "link" } | null>(demoParam("open") === "slide" ? { name: "lobby/welcome", kind: "slide" } : null);
-  const [dropped, setDropped] = useState<FileList>();
+  const [dropped, setDropped] = useState<File[]>();
   const [sheet, setSheet] = useState(false);
   const drop = useDrop((l) => { setDropped(l); setAdding(true); });
   useEffect(() => {

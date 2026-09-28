@@ -3,7 +3,8 @@ import { connect, demoParam, isWeb, setupHub, SIGNED_OUT, signOut, state, WRONG_
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
-import { Modal } from "./ui";
+import { Modal, Seg } from "./ui";
+import { version } from "../package.json";
 import "./App.css";
 
 const saved = (key: string) => {
@@ -40,7 +41,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
     if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Crosswind or D:\\Crosswind.");
     if (password.length < 8) return setError("Use an admin password of at least 8 characters.");
     if (password !== confirm) return setError("The two passwords don't match.");
-    const n = Number(port);
+    const n = Number(port.trim().split(":").pop()?.replace(/\D/g, "")); // accepts a pasted address like http://host:8443
     if (!Number.isInteger(n) || n < 1024 || n > 65535) return setError("Use a port from 1024 to 65535. 8443 is a good choice.");
     setBusy(true);
     setError("");
@@ -128,7 +129,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
 }
 
 function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => void }) {
-  const [url, setUrl] = useState(saved("url") || "https://");
+  const [url, setUrl] = useState(saved("url") || "http://");
   const [caPath, setCaPath] = useState(saved("caPath"));
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -143,7 +144,7 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!isWeb && !/^https?:\/\/.+/.test(url.trim())) return setError("Enter the hub address, like https://crosswind.example.local:8443.");
+    if (!isWeb && !/^https?:\/\/.+/.test(url.trim())) return setError("Enter the hub address, like http://10.0.0.5:8443.");
     if (!password) return setError("Enter the admin password.");
     setBusy(true);
     setError("");
@@ -169,7 +170,7 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
         {!isWeb && (
           <label className="field">
             <span>Hub address</span>
-            <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="https://crosswind.example.local:8443" autoFocus spellCheck={false} />
+            <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="http://10.0.0.5:8443" autoFocus spellCheck={false} />
           </label>
         )}
         <label className="field">
@@ -198,12 +199,46 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
 }
 
 type View = "screens" | "library";
+type Theme = "system" | "light" | "dark";
+
+/** Light, dark, or follow Windows. Remembered on this computer. */
+function applyTheme(t: Theme) {
+  if (t === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  try {
+    localStorage.setItem("cw-theme", t);
+  } catch {
+    /* private window: this session only */
+  }
+}
+applyTheme((saved("cw-theme") as Theme) || "system");
+
+function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => void; onSignOut: () => void }) {
+  const [theme, setTheme] = useState<Theme>((saved("cw-theme") as Theme) || "system");
+  return (
+    <Modal title="Settings" onClose={onClose}>
+      <div className="modal-body">
+        <Seg label="Theme" value={theme} onChange={(t) => { setTheme(t); applyTheme(t); }} options={[["system", "Match Windows"], ["light", "Light"], ["dark", "Dark"]]} />
+        <div className="field">
+          <span>Hub</span>
+          <p className="copy-sm">{url}</p>
+        </div>
+        <p className="hint">Crosswind {version}</p>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
+          <button type="button" className="btn primary" onClick={onClose}>Done</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
 
 function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; onSignOut: () => void }) {
   const [hub, setHub] = useState(initial);
   const [view, setView] = useState<View>(demoParam("view") === "library" ? "library" : "screens");
   const [lost, setLost] = useState(false);
   const [composing, setComposing] = useState(demoParam("open") === "alert");
+  const [settings, setSettings] = useState(false);
   const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
   const toastTimer = useRef<number>(undefined);
 
@@ -247,8 +282,12 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
             </button>
           ))}
         </nav>
+        <button className="icon-btn settings-btn" aria-label="Settings" title="Settings" onClick={() => setSettings(true)}>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
         </div>
       </header>
+      {settings && <Settings url={url} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
 
       <AlertBanner hub={hub} refresh={refresh} say={say} />
       {composing && <AlertComposer hub={hub} onClose={() => setComposing(false)} refresh={refresh} say={say} />}
