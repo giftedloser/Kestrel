@@ -1,6 +1,6 @@
 [package]
 name = "crosswind-player"
-version = "1.0.0"
+version = "1.0.1"
 description = "Crosswind player"
 authors = ["Crosswind"]
 edition = "2021"

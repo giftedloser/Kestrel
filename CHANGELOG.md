@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+Built for bigger installs. In a test with 50 screens each downloading 150 MB at once, the hub peaked at 22 MB of memory (7.5 GB in 1.0.0) with no failed downloads.
+
+- The hub streams downloads from disk and serves up to 256 requests at once.
+- The hub writes check-ins to disk at most every 30 seconds, keeps its log to about 20 MB, and deletes snapshots nothing uses after a day.
+- Players download to disk and allow up to 30 minutes, so big playlists arrive over busy Wi-Fi and fit on small devices.
+- The player's API relay only reaches public internet addresses.
+- Hub setup works with data folder names that contain an apostrophe.
+
 ## 1.0.0
 
 The first release.
