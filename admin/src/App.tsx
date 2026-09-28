@@ -1,0 +1,278 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { connect, demoParam, isWeb, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState } from "./hub";
+import { Library } from "./Library";
+import { AlertBanner, AlertComposer } from "./Alert";
+import { Screens } from "./Screens";
+import { Modal } from "./ui";
+import "./App.css";
+
+const saved = (key: string) => {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+};
+const remember = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+};
+
+const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Makes this PC the hub, then signs in to it. Ends on the address and token the screens need. */
+function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: (s: HubState, url: string) => void }) {
+  const [data, setData] = useState("C:\\Crosswind");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [token, setToken] = useState(newToken);
+  const [port, setPort] = useState("8443");
+  const [cert, setCert] = useState("");
+  const [key, setKey] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ url: string; hub: HubState } | null>(null);
+  const [copied, setCopied] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Crosswind or D:\\Crosswind.");
+    if (password.length < 8) return setError("Use an admin password of at least 8 characters.");
+    if (password !== confirm) return setError("The two passwords don't match.");
+    const n = Number(port);
+    if (!Number.isInteger(n) || n < 1024 || n > 65535) return setError("Use a port from 1024 to 65535. 8443 is a good choice.");
+    setBusy(true);
+    setError("");
+    try {
+      const url = await setupHub(data.trim(), password, token, n, cert.trim(), key.trim());
+      const hub = await connect(url, password, cert.trim());
+      remember("url", url);
+      remember("caPath", cert.trim());
+      setDone({ url, hub });
+    } catch (err) {
+      setError(String(err));
+      setBusy(false);
+    }
+  }
+
+  const copy = (what: string, text: string) => navigator.clipboard.writeText(text).then(() => setCopied(what), () => {});
+
+  if (done)
+    return (
+      <Modal title="This PC is the hub" onClose={() => onConnected(done.hub, done.url)}>
+        <div className="modal-body">
+          <p className="copy-sm muted">The hub starts with Windows and keeps running when this window is closed. Screens need these two things. Keep the token somewhere safe.</p>
+          <div className="field">
+            <span>Hub address</span>
+            <div className="copy-row"><code>{done.url}</code><button className="btn sm" onClick={() => copy("url", done.url)}>{copied === "url" ? "Copied" : "Copy"}</button></div>
+          </div>
+          <div className="field">
+            <span>Player token</span>
+            <div className="copy-row"><code>{token}</code><button className="btn sm" onClick={() => copy("token", token)}>{copied === "token" ? "Copied" : "Copy"}</button></div>
+          </div>
+          <div className="modal-actions">
+            <button className="btn primary" onClick={() => onConnected(done.hub, done.url)}>Open Crosswind</button>
+          </div>
+        </div>
+      </Modal>
+    );
+
+  return (
+    <Modal title="Set up this PC as the hub" onClose={onClose}>
+      <form className="modal-body" onSubmit={submit} noValidate>
+        <p className="copy-sm muted">Use a PC or server that's always on. It holds the library and tells every screen what to show. Windows asks for permission once.</p>
+        <label className="field">
+          <span>Data folder</span>
+          <input value={data} onChange={(e) => { setData(e.target.value); setError(""); }} spellCheck={false} />
+        </label>
+        <div className="two">
+          <label className="field">
+            <span>Admin password</span>
+            <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} autoFocus />
+          </label>
+          <label className="field">
+            <span>Confirm password</span>
+            <input type="password" value={confirm} onChange={(e) => { setConfirm(e.target.value); setError(""); }} />
+          </label>
+        </div>
+        <div className="field">
+          <span>Player token <em>screens use this to connect</em></span>
+          <div className="copy-row"><code>{token}</code><button type="button" className="btn sm" onClick={() => setToken(newToken())}>New token</button></div>
+        </div>
+        <label className="field">
+          <span>Port</span>
+          <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
+        </label>
+        <details className="more">
+          <summary>HTTPS certificate <em>optional</em></summary>
+          <div className="more-body">
+            <label className="field">
+              <span>Certificate file (.pem)</span>
+              <input value={cert} onChange={(e) => setCert(e.target.value)} placeholder="C:\Crosswind\cert.pem" spellCheck={false} />
+            </label>
+            <label className="field">
+              <span>Key file (.pem)</span>
+              <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="C:\Crosswind\key.pem" spellCheck={false} />
+            </label>
+          </div>
+        </details>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={busy}>{busy ? "Setting up…" : "Set up hub"}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => void }) {
+  const [url, setUrl] = useState(saved("url") || "https://");
+  const [caPath, setCaPath] = useState(saved("caPath"));
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [settingUp, setSettingUp] = useState(demoParam("open") === "setup");
+
+  useEffect(() => {
+    if (demoParam("demo") !== null && demoParam("open") !== "setup") connect("http://signage-hub:8443", "demo", "").then((s) => onConnected(s, "http://signage-hub:8443"));
+    // In a browser, a sign-in from earlier may still be good.
+    if (isWeb) state().then((s) => onConnected(s, location.origin), () => {});
+  }, []);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isWeb && !/^https?:\/\/.+/.test(url.trim())) return setError("Enter the hub address, like https://crosswind.example.local:8443.");
+    if (!password) return setError("Enter the admin password.");
+    setBusy(true);
+    setError("");
+    try {
+      const s = await connect(url, password, caPath);
+      if (isWeb) return onConnected(s, location.origin);
+      remember("url", url.trim());
+      remember("caPath", caPath.trim());
+      onConnected(s, url.trim());
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="connect">
+      <form onSubmit={submit} className="connect-card" noValidate>
+        <img src="icon.svg" alt="" width="48" height="48" className="connect-icon" />
+        <div className="wordmark">Crosswind</div>
+        <p className="copy-sm muted">{isWeb ? `Sign in to manage the screens on ${location.host}.` : "Sign in to the hub to manage your screens."}</p>
+        {!isWeb && (
+          <label className="field">
+            <span>Hub address</span>
+            <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="https://crosswind.example.local:8443" autoFocus spellCheck={false} />
+          </label>
+        )}
+        <label className="field">
+          <span>Admin password</span>
+          <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} autoFocus={isWeb} />
+        </label>
+        {!isWeb && (
+          <label className="field">
+            <span>
+              Certificate file <em>only if the hub uses a self-signed certificate</em>
+            </span>
+            <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="C:\crosswind\cert.pem" spellCheck={false} />
+          </label>
+        )}
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="btn primary lg" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        {!isWeb && (
+          <p className="copy-sm muted center">
+            First time? <button type="button" className="link" onClick={() => setSettingUp(true)}>Set up this PC as the hub</button>
+          </p>
+        )}
+      </form>
+      {settingUp && <SetupHub onClose={() => setSettingUp(false)} onConnected={onConnected} />}
+    </main>
+  );
+}
+
+type View = "screens" | "library";
+
+function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; onSignOut: () => void }) {
+  const [hub, setHub] = useState(initial);
+  const [view, setView] = useState<View>(demoParam("view") === "library" ? "library" : "screens");
+  const [lost, setLost] = useState(false);
+  const [composing, setComposing] = useState(demoParam("open") === "alert");
+  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+  const toastTimer = useRef<number>(undefined);
+
+  const say = useCallback((text: string, err = false) => {
+    setToast({ text, err });
+    clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), err ? 8000 : 5000);
+  }, []);
+
+  const signOutRef = useRef(onSignOut);
+  signOutRef.current = onSignOut;
+  const refresh = useCallback(async () => {
+    try {
+      setHub(await state());
+      setLost(false);
+    } catch (e) {
+      // An expired session or a changed password goes back to sign-in; anything else is the network.
+      if (e === SIGNED_OUT || e === WRONG_PASSWORD) signOutRef.current();
+      else setLost(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = setInterval(refresh, 5000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  return (
+    <div className="app">
+      <header className="bar">
+        <div className="brand">
+          <img src="icon.svg" alt="" width="32" height="32" />
+          <div className="wordmark">Crosswind</div>
+        </div>
+        <div className="bar-actions">
+        <button className="btn alert-btn" onClick={() => setComposing(true)}>Message on screens</button>
+        <nav className="tabs" aria-label="Sections">
+          {(["screens", "library"] as View[]).map((v) => (
+            <button key={v} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
+              {v === "screens" ? "Screens" : "Library"}
+            </button>
+          ))}
+        </nav>
+        </div>
+      </header>
+
+      <AlertBanner hub={hub} refresh={refresh} say={say} />
+      {composing && <AlertComposer hub={hub} onClose={() => setComposing(false)} refresh={refresh} say={say} />}
+      {lost && <div className="banner" role="alert">Can't reach the hub at {url}. Screens keep showing their current content. Retrying every 5 seconds.</div>}
+
+      {view === "screens" ? <Screens hub={hub} refresh={refresh} say={say} onLibrary={() => setView("library")} /> : <Library hub={hub} refresh={refresh} say={say} />}
+
+      <footer className="foot">
+        <span className="copy-sm muted">{url}</span>
+        <button className="link" onClick={onSignOut}>Sign out</button>
+      </footer>
+
+      <div className={`toast ${toast ? "show" : ""} ${toast?.err ? "err" : ""}`} role="status" aria-live="polite">
+        {toast?.text}
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [session, setSession] = useState<{ hub: HubState; url: string } | null>(null);
+  return session ? (
+    <Shell initial={session.hub} url={session.url} onSignOut={() => signOut().finally(() => setSession(null))} />
+  ) : (
+    <Connect onConnected={(hub, url) => setSession({ hub, url })} />
+  );
+}

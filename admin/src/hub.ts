@@ -1,0 +1,167 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type Resolution = "1280x720" | "1920x1080" | "2560x1440" | "3840x2160";
+export type Settings = { fit: "fit" | "fill" | "stretch"; rotate: 0 | 90 | 180 | 270; loop: boolean; interval: number; resolution: Resolution; zoom: number };
+/** A time slot: days (0 is Monday), start and end as HH:MM, and what to show. */
+export type Slot = { days: number[]; start: string; end: string; content: string; release?: string };
+export type Player = {
+  host: string;
+  label?: string;
+  location?: string;
+  group?: string;
+  online: boolean;
+  synced: boolean;
+  seen?: number;
+  ip?: string;
+  uptime?: number;
+  content?: string;
+  release?: string;
+  version?: string | null;
+  history?: { release: string; content: string }[];
+  settings: Settings;
+  schedule: Slot[];
+  showing_content?: string | null;
+  shot_at?: number;
+  override?: boolean;
+  player?: string;
+  web_code?: string;
+};
+export type Level = "info" | "warning" | "emergency";
+export type Alert = { id: string; title: string; text: string; level: Level; group: string; at: number };
+export type HubState = { players: Player[]; content: string[]; now: number; alert?: Alert | null };
+/** A built-in message slide, stored in a playlist as a small .slide JSON file. */
+export type Slide = { title: string; text: string; background: string; color: string; align: "center" | "left"; clock: boolean; logo?: string; backgroundImage?: string };
+/** playlist.json: play order and per-item seconds. Items it doesn't list play after, in filename order. */
+export type PlaylistPlan = { items: { file: string; seconds?: number }[] };
+export type Item = { name: string; kind: "page" | "playlist"; files: number; bytes: number; modified: number; media: string[]; used_by: string[] };
+export type Action = "push" | "reload" | "rollback" | "forget";
+export type Upload = { path: string; data: string };
+
+const inTauri = "__TAURI_INTERNALS__" in window;
+/** Served by the hub at /admin/ and running in a browser, rather than in the desktop app. */
+export const isWeb = !inTauri && !import.meta.env.DEV;
+/** The hub's address, for building web player links. */
+export let hubUrl = isWeb ? location.origin : "";
+
+// The browser admin talks to its own hub with a session cookie. The X-Crosswind header marks requests
+// as coming from this page, since other sites can't add custom headers to requests they send here.
+const WEB_HEADERS = { "Content-Type": "application/json", "X-Crosswind": "1" };
+/** What a call throws when the browser session has expired. */
+export const SIGNED_OUT = "Signed out. Sign in again.";
+/** What the hub says to a wrong password, from the desktop app (admin/src-tauri/src/lib.rs) and the browser sign-in. */
+export const WRONG_PASSWORD = "Wrong password.";
+async function webCall<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  if (cmd === "connect") {
+    const r = await fetch("/api/login", { method: "POST", headers: WEB_HEADERS, body: JSON.stringify({ password: args.password }) });
+    if (!r.ok) throw (await r.json().catch(() => ({})))?.error || (r.status === 401 ? WRONG_PASSWORD : `Couldn't sign in (${r.status}).`);
+    return webCall<T>("api", { path: "/api/state" });
+  }
+  if (cmd === "api" || cmd === "api_bytes") {
+    const body = args.body;
+    const r = await fetch(String(args.path), { method: body ? "POST" : "GET", headers: WEB_HEADERS, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
+    if (r.status === 401) throw SIGNED_OUT;
+    if (cmd === "api_bytes") {
+      if (!r.ok) throw `Can't load that file (${r.status}).`;
+      return (await r.arrayBuffer()) as T;
+    }
+    const json = await r.json().catch(() => null);
+    if (!r.ok) throw json?.error || r.statusText;
+    return json as T;
+  }
+  throw "This needs the Crosswind Admin app.";
+}
+
+// ponytail: outside Tauri in dev (plain `npm run dev` in a browser) the UI runs against fake data so it can be previewed.
+async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  if (inTauri) return invoke<T>(cmd, args);
+  if (isWeb) return webCall<T>(cmd, args);
+  return (await import("./demo")).demo<T>(cmd, args);
+}
+
+const post = <T = unknown>(path: string, body: object) => call<T>("api", { path, body });
+
+export async function connect(url: string, password: string, caPath: string) {
+  const state = await call<HubState>("connect", { url, password, caPath });
+  if (!isWeb) hubUrl = url.trim().replace(/\/+$/, "");
+  return state;
+}
+export const signOut = () => (isWeb ? fetch("/api/logout", { method: "POST", headers: WEB_HEADERS }).then(() => {}) : Promise.resolve());
+export const webCode = (host: string, reset = false) => post<{ code: string }>("/api/webcode", { host, reset }).then((r) => r.code);
+export const state = () => call<HubState>("api", { path: "/api/state" });
+export const act = (action: Action, host: string, content?: string) => post(`/api/${action}`, { host, content });
+export const addScreen = (host: string, label: string, location: string) => post("/api/add", { host, label, location });
+export const editScreen = (host: string, fields: { label?: string; location?: string; group?: string; settings?: Settings; schedule?: Slot[] }) =>
+  post("/api/edit", { host, ...fields });
+export const requestScreenshot = (host: string) => post("/api/screenshot", { host });
+export const setupHub = (data: string, password: string, token: string, port: number, cert: string, key: string) =>
+  call<string>("setup_hub", { data, password, token, port, cert, key });
+
+/** The latest screenshot from a screen, as an object URL. Refetched when shot_at changes. */
+const shots = new Map<string, { at: number; url: Promise<string> }>();
+export function screenshot(host: string, at: number): Promise<string> {
+  const cached = shots.get(host);
+  if (cached?.at === at) return cached.url;
+  cached?.url.then(URL.revokeObjectURL, () => {});
+  const url = call<ArrayBuffer>("api_bytes", { path: `/api/shot?host=${encodeURIComponent(host)}` }).then((b) => URL.createObjectURL(new Blob([b], { type: "image/jpeg" })));
+  shots.set(host, { at, url });
+  return url;
+}
+
+export const sendAlert = (alert: { title: string; text: string; level: Level; group: string }) => post("/api/alert", alert);
+export const clearAlert = () => post("/api/alert/clear", {});
+
+/** A small text file from the library (a slide, a link, or playlist.json), parsed as JSON. Null if it isn't there. */
+export async function readJson<T>(name: string, file: string): Promise<T | null> {
+  try {
+    const bytes = await call<ArrayBuffer>("api_bytes", { path: `/api/content/file?name=${encodeURIComponent(name)}&path=${encodeURIComponent(file)}` });
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  } catch {
+    return null;
+  }
+}
+export const jsonUpload = (path: string, value: unknown): Upload => ({ path, data: btoa(unescape(encodeURIComponent(JSON.stringify(value)))) });
+
+export const library = () => call<{ items: Item[] }>("api", { path: "/api/library" }).then((r) => r.items);
+export const putContent = (name: string, files: Upload[], replace: boolean) => post<{ name: string }>("/api/content/put", { name, files, replace });
+export const deleteContent = (name: string) => post("/api/content/delete", { name });
+export const removeFile = (name: string, path: string) => post("/api/content/remove-file", { name, path });
+
+const previews = new Map<string, Promise<string>>();
+/** An object URL for a file in the library, fetched once through the app. */
+export function preview(name: string, file: string): Promise<string> {
+  const key = `${name}/${file}`;
+  if (!previews.has(key)) {
+    const path = `/api/content/file?name=${encodeURIComponent(name)}&path=${encodeURIComponent(file)}`;
+    const type = /\.svg$/i.test(file) ? "image/svg+xml" : /\.(mp4|webm)$/i.test(file) ? "video/mp4" : "";
+    previews.set(key, call<ArrayBuffer>("api_bytes", { path }).then((b) => URL.createObjectURL(new Blob([b], type ? { type } : {}))));
+  }
+  return previews.get(key)!;
+}
+export const forgetPreviews = (name: string) => {
+  for (const [k, url] of previews)
+    if (k.startsWith(name + "/")) {
+      previews.delete(k);
+      url.then(URL.revokeObjectURL, () => {});
+    }
+};
+
+export async function readFiles(list: FileList, fromFolder: boolean): Promise<Upload[]> {
+  return Promise.all(
+    [...list].map(
+      (f) =>
+        new Promise<Upload>((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => {
+            // A folder upload arrives as "folder/sub/file"; keep the path inside the chosen folder.
+            const path = fromFolder ? f.webkitRelativePath.split("/").slice(1).join("/") : f.name;
+            resolve({ path, data: String(r.result).split(",", 2)[1] ?? "" });
+          };
+          r.onerror = () => reject(new Error(`Couldn't read ${f.name}.`));
+          r.readAsDataURL(f);
+        }),
+    ),
+  );
+}
+
+/** Dev-only URL switches (like ?demo&view=library) that stage the UI for the user guide screenshots. */
+export const demoParam = (key: string): string | null => (import.meta.env.DEV ? new URLSearchParams(location.search).get(key) : null);

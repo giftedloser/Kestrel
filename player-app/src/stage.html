@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Crosswind</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { font: 16px/1.5 system-ui, "Segoe UI", sans-serif; color: #eef1f5; -webkit-font-smoothing: antialiased; }
+  body:not(.panel-open) { cursor: none; user-select: none; }
+  #stage { position: absolute; left: 50%; top: 50%; overflow: hidden; container-type: size; }
+  #stage > iframe.link { left: 0; top: 0; width: 100%; height: 100%; transform: none; }
+  .slide { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 3cqmin; padding: 8cqmin 9cqmin;
+    background-size: cover; background-position: center; font-family: system-ui, "Segoe UI", sans-serif; }
+  .slide.center { align-items: center; text-align: center; }
+  .slide img.logo { max-height: 18cqmin; max-width: 50cqw; object-fit: contain; }
+  .slide.left img.logo { align-self: flex-start; }
+  .slide h1 { margin: 0; font-size: 11cqmin; line-height: 1.05; font-weight: 700; letter-spacing: -0.02em; text-wrap: balance; }
+  .slide p { margin: 0; font-size: 5cqmin; line-height: 1.3; opacity: 0.88; white-space: pre-line; max-width: 80cqw; text-wrap: pretty; }
+  .slide .clock { position: absolute; right: 5cqmin; top: 4cqmin; font-size: 5cqmin; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.9; }
+  #alert { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 4cqmin;
+    padding: 8cqmin; color: #fff; font-family: system-ui, "Segoe UI", sans-serif; }
+  #alert.emergency { background: #b3141a; } #alert.warning { background: #b8650a; } #alert.info { background: #0f4f8f; }
+  #alert .tag { font-size: 3.4cqmin; font-weight: 700; letter-spacing: 0.08em; padding: 0.6cqmin 2.4cqmin; border: 0.35cqmin solid #fff; border-radius: 1cqmin; }
+  #alert h1 { margin: 0; font-size: 12cqmin; line-height: 1.05; font-weight: 800; text-wrap: balance; }
+  #alert p { margin: 0; font-size: 5.4cqmin; line-height: 1.3; max-width: 85cqw; white-space: pre-line; text-wrap: pretty; }
+  #alert.emergency .tag { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  #stage > iframe { position: absolute; left: 50%; top: 50%; border: 0; background: #fff; transform-origin: center; }
+  #stage > img, #stage > video { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .wait { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; background: #0d1117; }
+  .wait h1 { font-size: 64px; line-height: 1.1; font-weight: 600; margin: 0; letter-spacing: -1px; }
+  .wait p { font-size: 26px; color: #9aa4b2; margin: 16px 0 0; }
+  .wait .hint { font-size: 18px; color: #6b7686; margin-top: 40px; }
+.wait .steps { display: inline-grid; gap: 14px; margin: 40px 0 0; padding: 0; list-style: none; counter-reset: s; text-align: left; font-size: 22px; color: #cfd6df; }
+.wait .steps li { counter-increment: s; position: relative; padding-left: 52px; line-height: 36px; }
+.wait .steps li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: #1f2937; color: #9aa4b2; font-size: 18px; font-weight: 600; }
+.wait b { color: #fff; font-weight: 600; }
+  .wait kbd { font: inherit; border: 1px solid #3a4452; border-radius: 6px; padding: 2px 10px; color: #cfd6df; }
+
+  /* Options panel */
+  #panel { position: fixed; inset: 0 auto 0 0; width: min(480px, 100vw); background: oklch(18% 0.014 255); border-right: 1px solid oklch(32% 0.016 255);
+    display: none; flex-direction: column; box-shadow: 0 0 60px #000a; z-index: 10; }
+  body.panel-open #panel { display: flex; }
+  .ph { padding: 20px 24px 12px; display: flex; justify-content: space-between; align-items: baseline; }
+  .ph h2 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.3px; }
+  .ph span { color: #8a94a3; font-size: 13px; }
+  .tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid oklch(30% 0.016 255); }
+  .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: #a7b0bd; padding: 10px 10px; font: 500 15px/1 inherit; cursor: pointer; font-family: inherit; }
+  .tabs button[aria-selected="true"] { color: #fff; border-bottom-color: oklch(71% 0.13 240); }
+  .body { flex: 1; overflow-y: auto; padding: 20px 24px 24px; display: grid; gap: 16px; align-content: start; }
+  .row { display: flex; justify-content: space-between; gap: 16px; font-size: 15px; padding: 2px 0; }
+  .row dt { color: #8a94a3; } .row dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+  dl { margin: 0; display: grid; gap: 6px; }
+  .good { color: oklch(78% 0.14 155); } .bad { color: oklch(76% 0.14 27); } .warn { color: oklch(82% 0.13 80); }
+  label.f { display: grid; gap: 6px; font-size: 14px; color: #a7b0bd; font-weight: 500; }
+  input[type=text], input[type=password], input[type=number] { height: 40px; padding: 0 12px; border-radius: 6px; border: 1px solid oklch(38% 0.016 255);
+    background: oklch(14% 0.012 255); color: #fff; font: 15px inherit; font-family: inherit; }
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid oklch(38% 0.016 255); border-radius: 6px; overflow: hidden; }
+  .seg button { min-height: 38px; padding: 4px 6px; line-height: 1.2; background: transparent; border: 0; border-left: 1px solid oklch(38% 0.016 255); color: #cfd6df; font: 500 14px inherit; font-family: inherit; cursor: pointer; }
+  .seg button:first-child { border-left: 0; }
+  .seg button[aria-pressed="true"] { background: oklch(71% 0.13 240); color: oklch(17% 0.02 255); }
+  .btn { height: 40px; padding: 0 16px; border-radius: 6px; border: 1px solid oklch(40% 0.016 255); background: oklch(24% 0.014 255); color: #fff;
+    font: 500 15px inherit; font-family: inherit; cursor: pointer; transition-property: scale, background-color; transition-duration: 150ms; }
+  .btn:active { scale: 0.96; }
+  .btn.primary { background: oklch(71% 0.13 240); border-color: oklch(71% 0.13 240); color: oklch(17% 0.02 255); }
+  .btn.danger { color: oklch(78% 0.13 27); }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .note { font-size: 13px; color: #8a94a3; margin: 0; }
+  .msg { font-size: 14px; min-height: 20px; margin: 0; }
+  .net { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; height: 44px; }
+  .net small { color: #8a94a3; font-weight: 400; }
+  .check { display: flex; align-items: center; gap: 10px; font-size: 15px; color: #cfd6df; }
+  .check input { width: 20px; height: 20px; accent-color: oklch(71% 0.13 240); }
+  input[type=range] { width: 100%; accent-color: oklch(71% 0.13 240); }
+  #zoom-v { color: #fff; font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid oklch(71% 0.13 240); outline-offset: 2px; }
+  .pf { padding: 12px 24px; border-top: 1px solid oklch(30% 0.016 255); font-size: 13px; color: #6b7686; }
+  [hidden] { display: none !important; }
+  .stack { display: grid; gap: 12px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<aside id="panel" aria-label="Screen options">
+  <div class="ph"><h2>Screen options</h2><span id="p-host"></span></div>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="status" aria-selected="true">Status</button>
+    <button role="tab" data-tab="display">Display</button>
+    <button role="tab" data-tab="wifi">Wifi</button>
+    <button role="tab" data-tab="hub">Hub</button>
+    <button role="tab" data-tab="actions">Actions</button>
+  </div>
+  <div class="body" id="tab-status">
+    <dl id="status-list"></dl>
+    <div class="btns"><button class="btn primary" data-do="check">Check in now</button><button class="btn" data-do="reload">Reload screen</button></div>
+    <p class="msg" id="status-msg"></p>
+  </div>
+  <div class="body" id="tab-display" hidden>
+    <p class="note" id="display-note"></p>
+    <label class="f">Fit<div class="seg" id="fit"><button data-v="fit">Fit</button><button data-v="fill">Fill</button><button data-v="stretch">Stretch</button></div></label>
+    <p class="note">Fit shows everything with bars if needed. Fill covers the screen and may crop. Stretch fills the screen and may distort.</p>
+    <label class="f">Orientation<div class="seg" id="rotate"><button data-v="0">Landscape</button><button data-v="90">Portrait</button><button data-v="180">Landscape flipped</button><button data-v="270">Portrait flipped</button></div></label>
+    <label class="f">Resolution<div class="seg" id="resolution"><button data-v="1280x720">720p</button><button data-v="1920x1080">1080p</button><button data-v="2560x1440">1440p</button><button data-v="3840x2160">4K</button></div></label>
+    <p class="note" id="res-note"></p>
+    <label class="f">Zoom <span id="zoom-v"></span><input type="range" id="zoom" min="50" max="150" step="1"></label>
+    <p class="note">If the TV cuts off the edges, lower the zoom until everything fits. Raise it to fill black borders.</p>
+    <label class="check"><input type="checkbox" id="loop"> Loop playlists and videos</label>
+    <label class="f">Seconds per image<input type="number" id="interval" min="2" max="3600" step="1"></label>
+    <div class="btns"><button class="btn primary" data-do="apply">Apply on this screen</button><button class="btn" data-do="reset">Use hub settings</button></div>
+    <p class="msg" id="display-msg"></p>
+  </div>
+  <div class="body" id="tab-wifi" hidden>
+    <dl><div class="row"><dt>Connected to</dt><dd id="wifi-now">Checking</dd></div></dl>
+    <div class="btns"><button class="btn" data-do="scan">Find networks</button></div>
+    <div id="nets" class="stack"></div>
+    <div id="wifi-join" class="stack" hidden>
+      <label class="f"><span id="join-label">Password</span><input type="password" id="wifi-pass" autocomplete="off"></label>
+      <div class="btns"><button class="btn primary" data-do="join">Connect</button></div>
+    </div>
+    <p class="msg" id="wifi-msg"></p>
+  </div>
+  <div class="body" id="tab-hub" hidden>
+    <label class="f">Screen name<input type="text" id="hub-name" placeholder="lobby-tv" spellcheck="false" autocapitalize="off"></label>
+    <label class="f">Hub address<input type="text" id="hub-url" placeholder="https://crosswind.example.local:8443" spellcheck="false" autocapitalize="off"></label>
+    <label class="f">Player token<input type="password" id="hub-token" placeholder="Leave blank to keep the current token" autocomplete="off"></label>
+    <label class="f">Certificate file, only for a self-signed hub<input type="text" id="hub-ca" placeholder="/etc/crosswind/ca.pem" spellcheck="false"></label>
+    <div class="btns"><button class="btn primary" data-do="save-hub">Save and connect</button></div>
+    <p class="msg" id="hub-msg"></p>
+  </div>
+  <div class="body" id="tab-actions" hidden>
+    <div class="btns">
+      <button class="btn" data-do="windowed">Exit fullscreen</button>
+      <button class="btn" data-do="fullscreen">Go fullscreen</button>
+    </div>
+    <label class="check" id="autostart-row" hidden><input type="checkbox" id="autostart"> Start the player when Windows starts</label>
+    <div class="btns"><button class="btn danger" data-do="quit" id="quit">Close player</button></div>
+    <p class="note">On a Pi the player restarts itself two seconds after it closes.</p>
+    <p class="msg" id="actions-msg"></p>
+  </div>
+  <div class="pf">Press O, Menu, or Esc to close. Arrow keys move between controls. Closes by itself after 2 minutes.</div>
+</aside>
+
+<script>
+const M = /*MANIFEST*/null;
+const T = window.__TAURI_INTERNALS__;
+// The web player (a TV's browser pointed at the hub) has no app behind it. Display changes on the screen
+// live in this browser's storage, and the hub is polled for changes instead of pushing them.
+const LOCAL_KEY = 'crosswind-local-' + M.host;
+const readLocal = () => { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null'); } catch { return null; } };
+let lastPoll = M.web ? Date.now() : 0;
+async function webCall(cmd, args) {
+  if (cmd === 'info') return { manifest: M, server: location.origin, ok: Date.now() - lastPoll < 90000, lastCheck: Math.round((Date.now() - lastPoll) / 1000), message: Date.now() - lastPoll < 90000 ? 'Connected' : "Can't reach the hub", wifi: null, windows: false, web: true };
+  if (cmd === 'set_local') {
+    try { args.settings ? localStorage.setItem(LOCAL_KEY, JSON.stringify(args.settings)) : localStorage.removeItem(LOCAL_KEY); } catch {}
+    return location.reload();
+  }
+  if (cmd === 'check_now') return pollHub();
+  throw 'Not available in the web player.';
+}
+const call = (cmd, args) => T ? T.invoke(cmd, args) : M.web ? webCall(cmd, args) : Promise.reject('Not running in the Crosswind player.');
+async function pollHub() {
+  try {
+    const r = await fetch(M.poll, { cache: 'no-store' });
+    if (!r.ok) return;
+    lastPoll = Date.now();
+    if ((await r.json()).sig !== M.sig) location.reload(); // only reload when the hub answered, so an outage never blanks the screen
+  } catch {}
+}
+if (M.web) {
+  setInterval(pollHub, 30000);
+  const local = readLocal();
+  if (local) { M.settings = { ...M.settings, ...local }; M.overridden = true; }
+}
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const BASE = M.base || '/'; // the web player serves files from the hub, the app from its own disk
+const fileUrl = (f) => BASE + f.split('/').map(encodeURIComponent).join('/');
+
+// ---------- layout ----------
+const S = M.settings;
+const [RW, RH] = String(S.resolution || '1920x1080').split('x').map(Number);
+function layout() {
+  const sideways = S.rotate === 90 || S.rotate === 270;
+  const w = sideways ? innerHeight : innerWidth, h = sideways ? innerWidth : innerHeight;
+  // Zoom shrinks everything to undo TV overscan (under 100%) or grows it to hide black borders (over 100%).
+  const zoom = (S.zoom || 100) / 100;
+  Object.assign(stage.style, { width: w + 'px', height: h + 'px', transform: `translate(-50%, -50%) rotate(${S.rotate}deg) scale(${zoom})` });
+  const f = stage.querySelector('iframe:not(.link)');
+  if (f) {
+    // Web pages lay out at the chosen resolution (turned sideways in portrait), then scale to the screen.
+    const dw = sideways ? RH : RW, dh = sideways ? RW : RH;
+    let sx = w / dw, sy = h / dh;
+    if (S.fit === 'fit') sx = sy = Math.min(sx, sy);
+    if (S.fit === 'fill') sx = sy = Math.max(sx, sy);
+    Object.assign(f.style, { width: dw + 'px', height: dh + 'px', transform: `translate(-50%, -50%) scale(${sx}, ${sy})` });
+  }
+}
+addEventListener('resize', layout);
+
+function waiting() {
+  const steps = M.setup
+    ? `<p>This screen isn't connected to a hub yet</p>
+      <ol class="steps"><li>Press <kbd>O</kbd> or the remote's <kbd>Menu</kbd> button</li><li>Open <b>Hub</b> and enter the hub address and player token</li><li>Choose <b>Save and connect</b></li></ol>`
+    : `<p>Connected. Waiting for content from Crosswind</p>
+      <ol class="steps"><li>In Crosswind Admin, select <b>${esc(M.host)}</b></li><li>Choose its main content and push</li></ol>
+      <p class="hint">Press <kbd>O</kbd> or the remote's <kbd>Menu</kbd> button for screen options</p>`;
+  stage.innerHTML = `<div class="wait"><div><h1>${esc(M.host)}</h1>${steps}</div></div>`;
+}
+
+// Playlist items in play order. Older manifests only list files.
+const ITEMS = M.items?.length ? M.items : (M.files || []).map((file) => ({ file, kind: /\.(mp4|webm)$/i.test(file) ? 'video' : 'image' }));
+let i = 0, timer = 0, ticking = 0;
+
+function slideEl(d) {
+  const el = document.createElement('div');
+  el.className = 'slide ' + (d.align === 'left' ? 'left' : 'center');
+  el.style.background = d.background || '#101820';
+  if (d.backgroundImage) el.style.backgroundImage = `url("${fileUrl(d.backgroundImage)}")`;
+  el.style.color = d.color || '#ffffff';
+  if (d.logo) el.append(Object.assign(document.createElement('img'), { className: 'logo', src: fileUrl(d.logo), alt: '' }));
+  if (d.title) el.append(Object.assign(document.createElement('h1'), { textContent: d.title }));
+  if (d.text) el.append(Object.assign(document.createElement('p'), { textContent: d.text }));
+  if (d.clock) {
+    const c = Object.assign(document.createElement('div'), { className: 'clock' });
+    const tick = () => (c.textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+    tick(); clearInterval(ticking); ticking = setInterval(tick, 10000);
+    el.append(c);
+  }
+  return el;
+}
+
+function showItem() {
+  clearTimeout(timer);
+  const it = ITEMS[i], many = ITEMS.length > 1;
+  const wait = () => many && (timer = setTimeout(next, (it.seconds || S.interval) * 1000));
+  let el;
+  if (it.kind === 'video') {
+    el = document.createElement('video');
+    Object.assign(el, { muted: true, autoplay: true, playsInline: true, src: fileUrl(it.file) });
+    if (!many) el.loop = S.loop;
+    else el.onended = next;
+    el.onerror = () => (timer = setTimeout(next, 1000));
+  } else if (it.kind === 'slide') {
+    el = slideEl(it.data || {});
+    wait();
+  } else if (it.kind === 'link') {
+    const url = String(it.data?.url || '');
+    el = document.createElement('iframe');
+    el.className = 'link';
+    el.allow = 'autoplay; fullscreen';
+    if (/^https?:\/\//i.test(url)) el.src = url;
+    wait();
+  } else {
+    el = Object.assign(document.createElement('img'), { src: fileUrl(it.file), alt: '' });
+    wait();
+  }
+  if (it.kind === 'video' || it.kind === 'image') el.style.objectFit = { fit: 'contain', fill: 'cover', stretch: 'fill' }[S.fit];
+  el.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: 'ease-out' });
+  stage.replaceChildren(el);
+  showAlert();
+}
+function next() {
+  if (i + 1 >= ITEMS.length && !S.loop) return; // stay on the last item
+  i = (i + 1) % ITEMS.length;
+  showItem();
+}
+
+// An emergency message covers whatever is playing until the hub clears it.
+function showAlert() {
+  if (!M.alert || $('alert')) return;
+  const a = M.alert;
+  const el = Object.assign(document.createElement('div'), { id: 'alert', className: ['info', 'warning', 'emergency'].includes(a.level) ? a.level : 'info' });
+  el.append(Object.assign(document.createElement('div'), { className: 'tag', textContent: { emergency: 'EMERGENCY', warning: 'NOTICE', info: 'INFO' }[a.level] || 'INFO' }));
+  el.append(Object.assign(document.createElement('h1'), { textContent: a.title }));
+  if (a.text) el.append(Object.assign(document.createElement('p'), { textContent: a.text }));
+  stage.append(el);
+}
+
+if (M.kind === 'page') {
+  const f = document.createElement('iframe');
+  // Web page content runs sandboxed in its own origin, so it can't reach the player's settings.
+  f.sandbox = 'allow-scripts allow-forms allow-popups';
+  f.src = fileUrl('index.html');
+  f.allow = 'autoplay; fullscreen';
+  f.onload = () => { try { f.contentWindow.addEventListener('keydown', onKey); } catch {} };
+  stage.replaceChildren(f);
+} else if (M.kind === 'playlist' && ITEMS.length) {
+  showItem();
+} else {
+  waiting();
+}
+showAlert();
+layout();
+
+// ---------- options panel ----------
+const panel = $('panel');
+let idle = 0, poll = 0, info = null, tab = 'status', joinSsid = '';
+
+function onKey(e) {
+  const typing = e.target.closest?.('input');
+  // O on a keyboard, or the Menu button on a TV remote.
+  const open = ((e.key === 'o' || e.key === 'O') && !typing && !e.ctrlKey && !e.altKey && !e.metaKey) || e.key === 'ContextMenu' || e.key === 'F1';
+  if (open) { e.preventDefault(); toggle(); }
+  else if (document.body.classList.contains('panel-open') && e.key.startsWith('Arrow') && !typing && !e.target.closest?.('[role=tab]')) {
+    // TV remotes have arrows, not Tab: move between the panel's controls in order.
+    const all = [...panel.querySelectorAll('button, input, select')].filter((el) => el.offsetParent && !el.disabled);
+    const at = all.indexOf(document.activeElement);
+    const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+    all[Math.max(0, Math.min(all.length - 1, at < 0 ? 0 : at + step))]?.focus();
+    e.preventDefault();
+  }
+  else if (e.key === 'Escape' && document.body.classList.contains('panel-open')) toggle(false);
+  touch();
+}
+addEventListener('keydown', onKey);
+addEventListener('pointerdown', touch);
+
+function touch() {
+  clearTimeout(idle);
+  if (document.body.classList.contains('panel-open')) idle = setTimeout(() => toggle(false), 120000);
+}
+function toggle(open = !document.body.classList.contains('panel-open')) {
+  document.body.classList.toggle('panel-open', open);
+  clearInterval(poll);
+  if (open) {
+    refresh();
+    poll = setInterval(refresh, 3000);
+    touch();
+    panel.querySelector('[aria-selected="true"]').focus();
+  } else {
+    clearTimeout(idle);
+    document.activeElement?.blur();
+  }
+}
+
+function select(name) {
+  tab = name;
+  for (const b of panel.querySelectorAll('[role=tab]')) b.setAttribute('aria-selected', b.dataset.tab === name);
+  for (const t of ['status', 'display', 'wifi', 'hub', 'actions']) $('tab-' + t).hidden = t !== name;
+  if (name === 'display') fillDisplay();
+  if (name === 'hub' && info) { $('hub-name').value = M.host; $('hub-url').value = info.server || ''; $('hub-ca').value = info.ca || ''; $('hub-token').value = ''; }
+}
+panel.querySelector('.tabs').addEventListener('click', (e) => e.target.dataset.tab && select(e.target.dataset.tab));
+panel.querySelector('.tabs').addEventListener('keydown', (e) => {
+  const tabs = [...panel.querySelectorAll('[role=tab]')], at = tabs.indexOf(document.activeElement);
+  if (at < 0 || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const nextTab = tabs[(at + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  nextTab.focus(); select(nextTab.dataset.tab);
+});
+
+const ago = (s) => s == null ? 'Not yet' : s < 60 ? `${s} sec ago` : `${Math.round(s / 60)} min ago`;
+// The web player can only show status and change the display; wifi, hub, and app actions need the app.
+if (M.web) for (const t of ['wifi', 'hub', 'actions']) panel.querySelector(`[data-tab=${t}]`).hidden = true;
+
+async function refresh() {
+  try { info = await call('info'); } catch (e) { $('status-msg').textContent = String(e); return; }
+  $('p-host').textContent = M.host;
+  const m = info.manifest;
+  const rows = [
+    ['Hub', info.server || 'Not set up', info.server ? '' : 'warn'],
+    ['Connection', info.ok ? 'Connected' : info.message, info.ok ? 'good' : 'bad'],
+    ['Last check-in', ago(info.lastCheck)],
+    ['Showing', m.release ? m.release.replace(/-[0-9a-f]{12}$/, '') + (m.scheduled ? ' (scheduled)' : '') : 'Nothing yet'],
+    ['Schedule', m.slots ? `${m.slots} time ${m.slots === 1 ? 'slot' : 'slots'}` : 'None'],
+    ['Type', { page: 'Web page', playlist: `Playlist, ${m.files.length} items`, none: 'None' }[m.kind]],
+    ['Settings', m.overridden ? 'Changed on this screen' : 'From the hub', m.overridden ? 'warn' : ''],
+    ['Wifi', info.web ? 'Managed by the TV' : info.windows ? 'Managed by Windows' : info.wifi || 'Not on wifi'],
+    ['Player', info.web ? 'Web player' : 'App ' + m.version],
+  ];
+  $('status-list').innerHTML = rows.map(([k, v, c]) => `<div class="row"><dt>${k}</dt><dd class="${c || ''}">${esc(v)}</dd></div>`).join('');
+  $('autostart-row').hidden = !info.windows;
+  if (document.activeElement !== $('autostart')) $('autostart').checked = info.autostart;
+  $('wifi-now').textContent = info.windows ? 'Managed by Windows' : info.wifi || 'Not connected';
+}
+
+// display tab
+const draft = { ...S };
+function fillDisplay() {
+  for (const id of ['fit', 'rotate', 'resolution']) for (const b of $(id).children) b.setAttribute('aria-pressed', String(draft[id]) === b.dataset.v);
+  $('zoom').value = draft.zoom; $('zoom-v').textContent = draft.zoom + '%';
+  $('res-note').textContent = info?.windows ? 'On Windows this sets the page size. Change the TV output in Windows display settings.' : 'This also sets the TV output resolution. 1080p suits most screens.';
+  $('loop').checked = draft.loop;
+  $('interval').value = draft.interval;
+  $('display-note').textContent = M.overridden
+    ? "This screen is using its own settings. The hub's settings apply again after you choose Use hub settings."
+    : "These are the hub's settings. Changing them here overrides the hub on this screen only.";
+}
+$('zoom').addEventListener('input', (e) => { draft.zoom = Number(e.target.value); $('zoom-v').textContent = draft.zoom + '%'; });
+for (const id of ['fit', 'rotate', 'resolution']) $(id).addEventListener('click', (e) => {
+  if (!e.target.dataset.v) return;
+  draft[id] = id === 'rotate' ? Number(e.target.dataset.v) : e.target.dataset.v;
+  fillDisplay();
+});
+$('loop').addEventListener('change', (e) => (draft.loop = e.target.checked));
+$('interval').addEventListener('input', (e) => (draft.interval = Number(e.target.value)));
+
+async function run(what, btn) {
+  const say = (id, text, bad) => { $(id).textContent = text; $(id).className = 'msg ' + (bad ? 'bad' : 'good'); };
+  try {
+    if (what === 'check') { await call('check_now'); say('status-msg', 'Checking in now.'); setTimeout(refresh, 1500); }
+    if (what === 'reload') location.reload();
+    if (what === 'apply') {
+      if (!Number.isInteger(draft.interval) || draft.interval < 2 || draft.interval > 3600) return say('display-msg', 'Seconds per image must be a whole number from 2 to 3600.', true);
+      await call('set_local', { settings: draft });
+    }
+    if (what === 'reset') await call('set_local', { settings: null });
+    if (what === 'scan') {
+      say('wifi-msg', 'Looking for networks…');
+      const nets = await call('wifi_scan');
+      $('nets').innerHTML = nets.length ? '' : '<p class="note">No networks found.</p>';
+      for (const n of nets) {
+        const b = document.createElement('button');
+        b.className = 'btn net';
+        b.innerHTML = `<span>${esc(n.ssid)}${n.active ? ' <small>connected</small>' : ''}</span><small>${n.secure ? 'Secured' : 'Open'}, ${n.signal}%</small>`;
+        b.onclick = () => { joinSsid = n.ssid; $('wifi-join').hidden = false; $('join-label').textContent = n.secure ? `Password for ${n.ssid}` : `${n.ssid} is open. Leave the password blank.`; $('wifi-pass').value = ''; $('wifi-pass').focus(); };
+        $('nets').append(b);
+      }
+      say('wifi-msg', '');
+    }
+    if (what === 'join') {
+      if (!joinSsid) return say('wifi-msg', 'Choose a network first.', true);
+      say('wifi-msg', `Connecting to ${joinSsid}…`);
+      say('wifi-msg', await call('wifi_connect', { ssid: joinSsid, password: $('wifi-pass').value }));
+      $('wifi-pass').value = ''; $('wifi-join').hidden = true; refresh();
+    }
+    if (what === 'save-hub') say('hub-msg', await call('save_connection', { server: $('hub-url').value, token: $('hub-token').value, ca: $('hub-ca').value, name: $('hub-name').value }));
+    if (what === 'windowed') await call('set_fullscreen', { on: false });
+    if (what === 'fullscreen') await call('set_fullscreen', { on: true });
+    if (what === 'quit') {
+      if (btn.dataset.armed) return call('exit_player');
+      btn.dataset.armed = '1'; btn.textContent = 'Press again to close';
+      setTimeout(() => { delete btn.dataset.armed; btn.textContent = 'Close player'; }, 4000);
+    }
+  } catch (e) {
+    say({ check: 'status-msg', apply: 'display-msg', reset: 'display-msg', scan: 'wifi-msg', join: 'wifi-msg', 'save-hub': 'hub-msg' }[what] || 'actions-msg', String(e), true);
+  }
+}
+$('autostart').addEventListener('change', async (e) => {
+  try { e.target.checked = await call('set_autostart', { on: e.target.checked }); $('actions-msg').textContent = e.target.checked ? 'The player starts with Windows.' : 'The player no longer starts with Windows.'; $('actions-msg').className = 'msg good'; }
+  catch (err) { $('actions-msg').textContent = String(err); $('actions-msg').className = 'msg bad'; }
+});
+panel.addEventListener('click', (e) => { const b = e.target.closest('[data-do]'); if (b) run(b.dataset.do, b); });
+for (const [input, action] of [['wifi-pass', 'join'], ['hub-token', 'save-hub'], ['hub-url', 'save-hub']])
+  $(input).addEventListener('keydown', (e) => e.key === 'Enter' && run(action));
+</script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+name: Android player
+
+# Builds Crosswind Player for Android TV, Fire TV, and Android boxes (arm64 and 32-bit arm).
+on:
+  push:
+    paths:
+      - "player-app/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: "27.2.12479018"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install the Android NDK
+        run: sdkmanager "ndk;${NDK_VERSION}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: player-app/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: player-app
+
+      - name: Generate the Android project
+        working-directory: player-app
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          npm ci
+          npx tauri android init --ci
+          python3 android/patch.py
+
+      - name: Build the APK
+        working-directory: player-app
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          npx tauri android build --ci --apk --debug --target aarch64 armv7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crosswind-player-android
+          path: player-app/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

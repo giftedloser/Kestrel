@@ -1,0 +1,18 @@
+# Build output
+target/
+node_modules/
+dist/
+!player-app/dist/
+
+# Python
+__pycache__/
+
+# Local hub data from running it by hand
+data/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
