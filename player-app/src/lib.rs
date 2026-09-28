@@ -256,7 +256,7 @@ pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
         .client
         .post(format!("{}/api/checkin", cfg.server))
         .header("X-Crosswind-Token", &cfg.token)
-        .json(&json!({ "host": cfg.host, "version": state["release"], "uptime": uptime(), "override": overridden, "player": format!("app {VERSION}"),
+        .json(&json!({ "host": cfg.host, "version": state["release"], "uptime": uptime(), "override": overridden, "player": format!("{} {VERSION}", if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Raspberry Pi" }),
                        "have": installed(&cfg.home), "showing": current(&cfg.home) }))
         .send()
         .and_then(|r| r.error_for_status())
