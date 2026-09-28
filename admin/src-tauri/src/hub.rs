@@ -20,7 +20,10 @@ const MAX_UPLOAD: usize = 500 * 1024 * 1024; // base64 in JSON, so about 370MB o
 const MAX_SHOT: usize = 2 * 1024 * 1024;
 const MAX_FAILURES: u32 = 10; // wrong passwords or tokens from one address before it waits
 const LOCKOUT_SECS: f64 = 300.0;
-const MAX_CONNECTIONS: usize = 64; // requests served at once; more get a busy reply
+const MAX_CONNECTIONS: usize = 256; // requests served at once; more get a busy reply. Downloads stream, so each one is cheap.
+const STREAM_FILE: &str = "x-crosswind/file"; // route() reply type meaning "stream the file at this path"
+const WRITE_EVERY: f64 = 30.0; // check-ins and screenshots write state.json at most this often
+const KEEP_UNUSED_RELEASES: f64 = 86400.0; // snapshots no screen uses are deleted after a day
 
 type Res<T> = Result<T, String>;
 
@@ -148,6 +151,7 @@ pub struct Hub {
     failures: Mutex<HashMap<String, (u32, f64)>>, // failed sign-ins per address: count, first failure
     tls: bool,
     sessions: Mutex<HashMap<String, f64>>, // browser admin sign-ins: token -> expiry
+    cache: Mutex<(Option<Value>, f64)>,    // state.json in memory, and when it was last written
     assets: HashMap<String, Vec<u8>>,       // the admin app's web files, for the browser admin
 }
 
@@ -194,7 +198,7 @@ impl Hub {
     pub fn new(data: PathBuf, password_hash: String, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Self {
         let _ = fs::create_dir_all(data.join("content"));
         let _ = fs::create_dir_all(data.join("releases"));
-        Hub { data, password_hash, token_hash, lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, sessions: Mutex::new(HashMap::new()), assets }
+        Hub { data, password_hash, token_hash, lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((None, 0.0)), sessions: Mutex::new(HashMap::new()), assets }
     }
 
     /// Too many wrong passwords or tokens from one address in the last few minutes.
@@ -310,7 +314,7 @@ impl Hub {
         p["showing"] = json!(rid);
         p["have"] = json!(have);
         p["override"] = json!(false);
-        let _ = self.save(&state);
+        let _ = self.save_soon(&state);
     }
 
     fn web(&self, req: &mut tiny_http::Request) -> Option<Reply> {
@@ -416,15 +420,56 @@ impl Hub {
         self.data.join("content")
     }
 
+    /// state.json, kept in memory after the first read so 50 screens checking in don't reparse it each time.
     fn load(&self) -> Value {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(v) = &cache.0 {
+            return v.clone();
+        }
         let v: Value = fs::read_to_string(self.data.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
-        if v["players"].is_object() { v } else { json!({ "players": {} }) }
+        let v = if v["players"].is_object() { v } else { json!({ "players": {} }) };
+        cache.0 = Some(v.clone());
+        v
     }
 
+    /// Saves now. For changes someone made on purpose.
     fn save(&self, state: &Value) -> Res<()> {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.0 = Some(state.clone());
+        cache.1 = now();
         let tmp = self.data.join("state.tmp");
         fs::write(&tmp, serde_json::to_string_pretty(state).unwrap()).map_err(|e| e.to_string())?;
         fs::rename(&tmp, self.data.join("state.json")).map_err(|e| e.to_string())
+    }
+
+    /// Saves in memory now and to disk at most every WRITE_EVERY seconds. For check-ins and screenshots,
+    /// where losing the last few seconds of "last seen" times in a crash doesn't matter.
+    fn save_soon(&self, state: &Value) -> Res<()> {
+        let due = {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.0 = Some(state.clone());
+            now() - cache.1 >= WRITE_EVERY
+        };
+        if due { self.save(state) } else { Ok(()) }
+    }
+
+    /// Deletes release snapshots no screen shows, schedules, or can roll back to, once they're a day old.
+    fn prune_releases(&self, state: &Value) {
+        let mut keep = std::collections::HashSet::new();
+        for p in state["players"].as_object().into_iter().flatten().map(|(_, p)| p) {
+            keep.extend(p["release"].as_str().map(str::to_string));
+            for list in [&p["history"], &p["schedule"]] {
+                keep.extend(list.as_array().into_iter().flatten().filter_map(|r| r["release"].as_str().map(str::to_string)));
+            }
+        }
+        for e in fs::read_dir(self.data.join("releases")).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(rid) = name.strip_suffix(".zip") else { continue };
+            let age = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map_or(0.0, |d| d.as_secs_f64());
+            if !keep.contains(rid) && age > KEEP_UNUSED_RELEASES {
+                let _ = fs::remove_file(e.path());
+            }
+        }
     }
 
     /// Folders you can assign: a web page (has index.html) or a playlist (has images or videos).
@@ -701,7 +746,7 @@ impl Hub {
             "shot": p["shot_request"].as_i64().unwrap_or(0),
             "alert": alert,
         });
-        self.save(&state)?;
+        self.save_soon(&state)?;
         Ok(reply)
     }
 
@@ -762,6 +807,7 @@ impl Hub {
             _ => return Err(format!("unknown player {host:?}")),
         }
         self.save(&state)?;
+        self.prune_releases(&state);
         log(&self.data, &format!("{action} {host} {}", s(&b["content"])));
         Ok(reply)
     }
@@ -780,7 +826,7 @@ impl Hub {
         fs::write(dir.join(format!("{host}.tmp")), data).map_err(|e| e.to_string())?;
         fs::rename(dir.join(format!("{host}.tmp")), dir.join(format!("{host}.jpg"))).map_err(|e| e.to_string())?;
         state["players"][host]["shot_at"] = json!(now());
-        self.save(&state)
+        self.save_soon(&state)
     }
 
     fn respond(&self, mut req: tiny_http::Request) {
@@ -790,9 +836,18 @@ impl Hub {
         });
         let from_browser_admin = req.headers().iter().any(|h| h.field.equiv("X-Crosswind"));
         let path = req.url().to_string();
-        let quiet = path == "/api/checkin" || path.starts_with("/api/shot?") && *req.method() == tiny_http::Method::Post;
-        if status >= 400 || !quiet {
+        // Log changes and errors. Reads, check-ins, and screenshots succeed constantly and would flood the log.
+        let routine = *req.method() == tiny_http::Method::Get || path == "/api/checkin" || path.starts_with("/api/shot?");
+        if status >= 400 || !routine {
             log(&self.data, &format!("{} {path} {status}", req.method()));
+        }
+        if ctype == STREAM_FILE {
+            let res = match fs::File::open(String::from_utf8_lossy(&body).as_ref()) {
+                Ok(f) => tiny_http::Response::from_file(f).with_header(tiny_http::Header::from_bytes("Content-Type", "application/zip").unwrap()).boxed(),
+                Err(_) => tiny_http::Response::from_string("not found").with_status_code(404).boxed(),
+            };
+            let _ = req.respond(res);
+            return;
         }
         let mut res = tiny_http::Response::from_data(body)
             .with_status_code(status)
@@ -881,7 +936,8 @@ impl Hub {
                 }
                 let rid = &p[10..p.len() - 4];
                 let f = self.data.join("releases").join(format!("{rid}.zip"));
-                if valid_release(rid) && f.is_file() { (200, "application/zip", fs::read(f).unwrap_or_default()) } else { not_found("no such release") }
+                // Streamed from disk: 50 screens downloading a big playlist at once shouldn't each hold a copy in memory.
+                if valid_release(rid) && f.is_file() { (200, STREAM_FILE, f.to_string_lossy().into_owned().into_bytes()) } else { not_found("no such release") }
             }
             ("POST", "/api/checkin") => {
                 if !player {
@@ -1041,6 +1097,10 @@ fn log(data: &Path, line: &str) {
     use std::io::Write;
     let stamp = chrono_like_now();
     eprintln!("{stamp} {line}");
+    let path = data.join("hub.log");
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 10 * 1024 * 1024) {
+        let _ = fs::rename(&path, data.join("hub.log.1")); // keep the log to about 20MB
+    }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(data.join("hub.log")) {
         let _ = writeln!(f, "{stamp} {line}");
     }

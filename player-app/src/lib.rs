@@ -142,16 +142,22 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
     fs::create_dir_all(&releases).map_err(|e| e.to_string())?;
     let dest = releases.join(rid);
     if !dest.is_dir() {
-        let res = cfg
+        let mut res = cfg
             .client
             .get(format!("{}/releases/{rid}.zip", cfg.server))
             .header("X-Crosswind-Token", &cfg.token)
+            // Big playlists over busy Wi-Fi take a while; the client's 20s limit is for check-ins.
+            .timeout(Duration::from_secs(1800))
             .send()
             .and_then(|r| r.error_for_status())
             .map_err(|e| e.to_string())?;
-        // ponytail: whole zip in memory, fine for menus; stream to disk if content grows past ~100MB
-        let bytes = res.bytes().map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        // Download to disk, not memory: a video playlist can be bigger than a Fire TV Stick's free RAM.
+        let download = releases.join(format!("{rid}.download"));
+        let mut file = fs::File::create(&download).map_err(|e| e.to_string())?;
+        res.copy_to(&mut file).map_err(|e| e.to_string())?;
+        drop(file);
+        let opened = fs::File::open(&download).map_err(|e| e.to_string());
+        let mut zip = opened.and_then(|f| zip::ZipArchive::new(f).map_err(|e| e.to_string()))?;
         let tmp = releases.join(format!("{rid}.partial"));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -166,10 +172,10 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
             if let Some(parent) = out.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let mut buf = Vec::new();
-            f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            fs::write(&out, buf).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut fs::File::create(&out).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         }
+        drop(zip);
+        let _ = fs::remove_file(&download);
         if kind(&tmp) == "none" {
             return Err(format!("release {rid} has nothing to show"));
         }
