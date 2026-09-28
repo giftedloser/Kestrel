@@ -295,10 +295,6 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
 
       {view === "screens" ? <Screens hub={hub} refresh={refresh} say={say} onLibrary={() => setView("library")} /> : <Library hub={hub} refresh={refresh} say={say} />}
 
-      <footer className="foot">
-        <span className="copy-sm muted">{url}</span>
-        <button className="link" onClick={onSignOut}>Sign out</button>
-      </footer>
 
       <div className={`toast ${toast ? "show" : ""} ${toast?.err ? "err" : ""}`} role="status" aria-live="polite">
         {toast?.text}

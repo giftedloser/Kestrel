@@ -6,7 +6,7 @@ import type { HubState, Item, Player, Settings } from "./hub";
 const now = () => Date.now() / 1000;
 const S = (o: Partial<Settings> = {}): Settings => ({ fit: "fit", rotate: 0, loop: true, interval: 10, resolution: "1920x1080", zoom: 100, ...o });
 const rid = (c: string) => `${c.replace("/", "_")}-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
-const P = (p: Partial<Player> & { host: string }): Player => ({ online: true, synced: true, settings: S(), schedule: [], history: [], player: "app 1.0.0", ...p });
+const P = (p: Partial<Player> & { host: string }): Player => ({ online: true, synced: true, settings: S(), schedule: [], history: [], player: "Windows 1.0.0", ...p });
 const R = (c: string) => `${c.replace("/", "_")}-4f1c09ab22de`;
 
 const hub: HubState = {
@@ -15,15 +15,15 @@ const hub: HubState = {
   players: [
     P({ host: "it-breakroom", label: "IT break room", group: "Back of house", location: "2nd floor break room", seen: now() - 4, ip: "10.20.4.31", uptime: 86400 * 3, content: "it-channel", release: R("it-channel"), version: R("it-channel"), showing_content: "it-channel", shot_at: now() - 50 }),
     P({ host: "hr-hallway", label: "HR hallway", group: "Back of house", location: "Outside HR", seen: now() - 11, ip: "10.20.4.32", uptime: 86400 * 3, content: "it-channel", release: R("it-channel"), version: R("it-channel"), showing_content: "it-channel", shot_at: now() - 95 }),
-    P({ host: "bar-1", label: "Bar specials", group: "Blue Spruce Bar", seen: now() - 6, ip: "10.20.7.40", uptime: 86400, content: "blue-spruce/specials", release: R("blue-spruce/specials"), version: R("blue-spruce/specials"), settings: S({ rotate: 90 }) }),
+    P({ host: "bar-1", player: "Android 1.0.0", label: "Bar specials", group: "Blue Spruce Bar", seen: now() - 6, ip: "10.20.7.40", uptime: 86400, content: "blue-spruce/specials", release: R("blue-spruce/specials"), version: R("blue-spruce/specials"), settings: S({ rotate: 90 }) }),
     P({
-      host: "cafe-1", label: "Sunrise Cafe host stand", group: "Sunrise Cafe", location: "Entrance", seen: now() - 8, ip: "10.20.6.12", uptime: 86400 * 5,
+      host: "cafe-1", player: "Raspberry Pi 1.0.0", label: "Sunrise Cafe host stand", group: "Sunrise Cafe", location: "Entrance", seen: now() - 8, ip: "10.20.6.12", uptime: 86400 * 5,
       content: "sunrise-cafe/dinner", release: R("sunrise-cafe/dinner"), version: R("sunrise-cafe/dinner"), showing_content: "sunrise-cafe/breakfast",
       schedule: [{ days: [0, 1, 2, 3, 4], start: "06:00", end: "11:00", content: "sunrise-cafe/breakfast", release: R("sunrise-cafe/breakfast") }, { days: [5, 6], start: "07:00", end: "13:00", content: "sunrise-cafe/breakfast", release: R("sunrise-cafe/breakfast") }],
     }),
-    P({ host: "cafe-2", label: "Sunrise Cafe counter", group: "Sunrise Cafe", online: false, seen: now() - 7300, ip: "10.20.6.13", uptime: 3600, content: "sunrise-cafe/dinner", release: R("sunrise-cafe/dinner"), version: R("sunrise-cafe/dinner") }),
-    P({ host: "grill-menu-1", web_code: "74RMGP3A", label: "Harbor Grill lunch", group: "Harbor Grill", location: "Above the host stand", seen: now() - 12, ip: "10.20.5.21", uptime: 86400 * 12, content: "harbor-grill/lunch", release: R("harbor-grill/lunch"), version: R("harbor-grill/lunch"), history: [{ release: "harbor-grill_lunch-11aa22bb33cc", content: "harbor-grill/lunch" }], settings: S({ zoom: 96 }) }),
-    P({ host: "grill-menu-2", label: "Harbor Grill drinks", group: "Harbor Grill", location: "Bar back wall", synced: false, seen: now() - 3, ip: "10.20.5.22", uptime: 86400 * 12, content: "harbor-grill/drinks", release: R("harbor-grill/drinks"), version: "harbor-grill_drinks-000000000000", override: true }),
+    P({ host: "cafe-2", player: "Raspberry Pi 1.0.0", label: "Sunrise Cafe counter", group: "Sunrise Cafe", online: false, seen: now() - 7300, ip: "10.20.6.13", uptime: 3600, content: "sunrise-cafe/dinner", release: R("sunrise-cafe/dinner"), version: R("sunrise-cafe/dinner") }),
+    P({ host: "grill-menu-1", player: "web", web_code: "74RMGP3A", label: "Harbor Grill lunch", group: "Harbor Grill", location: "Above the host stand", seen: now() - 12, ip: "10.20.5.21", uptime: 86400 * 12, content: "harbor-grill/lunch", release: R("harbor-grill/lunch"), version: R("harbor-grill/lunch"), history: [{ release: "harbor-grill_lunch-11aa22bb33cc", content: "harbor-grill/lunch" }], settings: S({ zoom: 96 }) }),
+    P({ host: "grill-menu-2", player: "Android 1.0.0", label: "Harbor Grill drinks", group: "Harbor Grill", location: "Bar back wall", synced: false, seen: now() - 3, ip: "10.20.5.22", uptime: 86400 * 12, content: "harbor-grill/drinks", release: R("harbor-grill/drinks"), version: "harbor-grill_drinks-000000000000", override: true }),
     P({ host: "grill-menu-3", seen: now() - 2, ip: "10.20.5.23", uptime: 600, player: "" }),
   ],
 };

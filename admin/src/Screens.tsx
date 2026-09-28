@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { act, addScreen, demoParam, editScreen, hubUrl, requestScreenshot, screenshot, webCode, type Action, type HubState, type Player, type Settings, type Slot } from "./hub";
 import { ago, ConfirmButton, Fold, Modal, Seg, SheetClose, span, type Say } from "./ui";
 
+/** What kind of screen it is, from what its player reports: "Windows 1.0.0", "Android 1.0.0", "web". */
+const device = (p: Player) => (p.player === "web" ? "Web browser" : p.player ? p.player.replace(/^app /, "App ") : p.seen ? "Chromium (older player)" : "Not connected yet");
+const deviceKind = (p: Player) => (p.player === "web" ? "Web browser" : p.player?.replace(/ [\d.]+$/, "").replace(/^app$/, "") || "");
+
 type Tone = "good" | "warn" | "bad" | "idle";
 export function status(p: Player): { tone: Tone; label: string } {
   if (!p.online) return { tone: "bad", label: p.seen ? "Offline" : "Never checked in" };
@@ -56,7 +60,7 @@ function Screen({ p, now, selected, onSelect }: { p: Player; now: number; select
           {s.label}
         </span>
       </div>
-      {(p.label || p.location) && <div className="caption-sub">{[p.label && p.host, p.location].filter(Boolean).join(", ")}</div>}
+      <div className="caption-sub">{[deviceKind(p), p.label && p.host, p.location].filter(Boolean).join(", ")}</div>
     </button>
   );
 }
@@ -317,8 +321,8 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
         <dd>{p.online ? span(p.uptime) : "Offline"}</dd>
         <dt>Address</dt>
         <dd className="num">{p.ip ?? "Unknown"}</dd>
-        <dt>Player</dt>
-        <dd>{p.player ? p.player.replace(/^app/, "App") : p.seen ? "Chromium" : "Unknown"}</dd>
+        <dt>Device</dt>
+        <dd>{device(p)}</dd>
       </dl>
 
       <section className="group" aria-label="Content">
