@@ -299,7 +299,14 @@ if (M.kind === 'page') {
   // Player boxes serve the page from its own local address (M.pages): a real origin for its storage
   // and API calls, and a different one from the player's, so it can't reach the player's commands.
   // The web player's page is already just a browser page. Otherwise, fall back to a sandbox.
-  if (M.pages) f.src = M.pages + 'index.html';
+  if (M.pages) {
+    // The page keeps the keyboard for its own controls; its helper script passes the player's keys up.
+    f.src = M.pages + 'index.html';
+    f.onload = () => document.body.classList.contains('panel-open') || f.focus();
+    addEventListener('message', (e) => {
+      if (e.source === f.contentWindow && e.data?.crosswind === 'key') dispatchEvent(new KeyboardEvent('keydown', { key: String(e.data.key) }));
+    });
+  }
   else if (M.web) f.src = fileUrl('index.html');
   else { f.sandbox = 'allow-scripts allow-forms allow-popups'; f.src = fileUrl('index.html'); }
   f.allow = 'autoplay; fullscreen';
@@ -334,10 +341,10 @@ function onKey(e) {
   touch();
 }
 addEventListener('keydown', onKey);
-// Web pages and links play in frames. A frame that takes the keyboard would swallow O and the
-// remote's Menu button, so screen content never keeps focus.
+// Web links play in frames. A frame that takes the keyboard would swallow O and the remote's Menu
+// button, so link frames never keep focus. (Web pages on player boxes keep it; see above.)
 addEventListener('blur', () => setTimeout(() => {
-  if (document.activeElement?.tagName === 'IFRAME' && !document.body.classList.contains('panel-open')) {
+  if (document.activeElement?.matches?.('iframe.link, iframe[sandbox]') && !document.body.classList.contains('panel-open')) {
     document.activeElement.blur();
     window.focus();
   }
@@ -361,6 +368,7 @@ function toggle(open = !document.body.classList.contains('panel-open')) {
   } else {
     clearTimeout(idle);
     document.activeElement?.blur();
+    if (M.pages && M.kind === 'page') stage.querySelector('iframe')?.focus(); // back to the page's own controls
     const it = M.kind === 'playlist' && ITEMS[i];
     if (it?.kind === 'link' && /^https?:\/\//i.test(String(it.data?.url))) linkWindow(String(it.data.url)).catch(() => {});
   }
