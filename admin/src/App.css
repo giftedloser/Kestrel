@@ -33,8 +33,9 @@
   --font: "Barlow", system-ui, sans-serif;
   color-scheme: light;
 }
+/* Dark theme: follows Windows unless Settings picks light or dark. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: oklch(16.5% 0.012 255);
     --surface: oklch(20.5% 0.014 255);
     --line: oklch(28% 0.014 255);
@@ -55,6 +56,26 @@
     color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+    --bg: oklch(16.5% 0.012 255);
+    --surface: oklch(20.5% 0.014 255);
+    --line: oklch(28% 0.014 255);
+    --line-strong: oklch(38% 0.016 255);
+    --text: oklch(95.5% 0.005 250);
+    --text-2: oklch(76% 0.012 250);
+    --text-3: oklch(64% 0.012 250);
+    --accent: oklch(71% 0.13 240);
+    --accent-hover: oklch(76% 0.12 240);
+    --on-accent: oklch(17% 0.02 255);
+    --good-text: oklch(78% 0.14 155);
+    --warn-text: oklch(82% 0.13 80);
+    --bad-text: oklch(76% 0.14 27);
+    --bad-soft: oklch(27% 0.05 27);
+    --warn-soft: oklch(28% 0.05 80);
+    --glass: oklch(12.5% 0.014 255);
+    --glass-edge: oklch(30% 0.016 255);
+    color-scheme: dark;
+  }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -135,11 +156,14 @@ input:hover, select:hover { border-color: var(--text-3); }
 .connect-card .btn { margin-top: var(--space-2); }
 
 /* Wall */
-.app { max-width: 1400px; margin: 0 auto; padding: var(--space-6) var(--space-8) var(--space-10); }
+.app { max-width: 2400px; margin: 0 auto; padding: var(--space-6) var(--space-10) var(--space-10); }
 .bar { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; justify-content: space-between; margin-bottom: var(--space-8); }
 .bar-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .banner { margin: calc(var(--space-4) * -1) 0 var(--space-6); padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); background: var(--bad-soft); color: var(--bad-text); font-size: 14px; line-height: 20px; }
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--space-8); align-items: start; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(400px, 30vw, 520px); gap: var(--space-8); align-items: start; }
+/* Thin, quiet scrollbars for the page and the details panel. */
+html, .detail { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.detail { scrollbar-gutter: stable; }
 .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-6) var(--space-4); }
 
 .screen {
@@ -429,7 +453,8 @@ textarea { width: 100%; padding: var(--space-2) var(--space-3); border-radius: v
 
 h1, h2, h3 { text-wrap: balance; }
 .thumb, .shot { outline: 1px solid oklch(0% 0 0 / 0.1); outline-offset: -1px; }
-@media (prefers-color-scheme: dark) { .thumb, .shot { outline-color: oklch(100% 0 0 / 0.1); } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) :is(.thumb, .shot) { outline-color: oklch(100% 0 0 / 0.1); } }
+:root[data-theme="dark"] :is(.thumb, .shot) { outline-color: oklch(100% 0 0 / 0.1); }
 .drop-hover { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: var(--radius-md); }
 
 /* Details open as a slide-over sheet on narrow windows */
@@ -460,3 +485,5 @@ h1, h2, h3 { text-wrap: balance; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+.settings-btn { width: 40px; height: 40px; }

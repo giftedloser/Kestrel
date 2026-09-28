@@ -145,7 +145,7 @@ export const forgetPreviews = (name: string) => {
     }
 };
 
-export async function readFiles(list: FileList, fromFolder: boolean): Promise<Upload[]> {
+export async function readFiles(list: File[], fromFolder: boolean): Promise<Upload[]> {
   return Promise.all(
     [...list].map(
       (f) =>

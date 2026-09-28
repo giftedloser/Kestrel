@@ -25,7 +25,7 @@
   #alert p { margin: 0; font-size: 5.4cqmin; line-height: 1.3; max-width: 85cqw; white-space: pre-line; text-wrap: pretty; }
   #alert.emergency .tag { animation: pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.35; } }
-  #stage > iframe { position: absolute; left: 50%; top: 50%; border: 0; background: #fff; transform-origin: center; }
+  #stage > iframe { pointer-events: none; position: absolute; left: 50%; top: 50%; border: 0; background: #fff; transform-origin: center; }
   #stage > img, #stage > video { position: absolute; inset: 0; width: 100%; height: 100%; }
   .wait { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; background: #0d1117; }
   .wait h1 { font-size: 64px; line-height: 1.1; font-weight: 600; margin: 0; letter-spacing: -1px; }
@@ -206,7 +206,7 @@ function waiting() {
       <ol class="steps"><li>Press <kbd>O</kbd> or the remote's <kbd>Menu</kbd> button</li><li>Open <b>Hub</b> and enter the hub address and player token</li><li>Choose <b>Save and connect</b></li></ol>`
     : `<p>Connected. Waiting for content from Crosswind</p>
       <ol class="steps"><li>In Crosswind Admin, select <b>${esc(M.host)}</b></li><li>Choose its main content and push</li></ol>
-      <p class="hint">Press <kbd>O</kbd> or the remote's <kbd>Menu</kbd> button for screen options</p>`;
+      <p class="hint">Press <kbd>O</kbd>, right-click, or press the remote's <kbd>Menu</kbd> button for screen options. <kbd>Q</kbd> quits.</p>`;
   stage.innerHTML = `<div class="wait"><div><h1>${esc(M.host)}</h1>${steps}</div></div>`;
 }
 
@@ -232,9 +232,23 @@ function slideEl(d) {
   return el;
 }
 
+// Player boxes show web links in their own window, since many sites refuse to load in a frame.
+// The panel and emergency messages hide it; a frame is the fallback (Android and the web player).
+let linkUp = false;
+function linkWindow(url) {
+  if (!T || M.web || $('alert') || document.body.classList.contains('panel-open')) return Promise.reject();
+  return T.invoke('show_link', { url }).then(() => { linkUp = true; });
+}
+function hideLink() {
+  if (linkUp) T.invoke('hide_link').catch(() => {});
+  linkUp = false;
+}
+if (T && !M.web) T.invoke('hide_link').catch(() => {}); // a reload starts with no link window
+
 function showItem() {
   clearTimeout(timer);
   const it = ITEMS[i], many = ITEMS.length > 1;
+  if (it.kind !== 'link') hideLink();
   const wait = () => many && (timer = setTimeout(next, (it.seconds || S.interval) * 1000));
   let el;
   if (it.kind === 'video') {
@@ -251,7 +265,7 @@ function showItem() {
     el = document.createElement('iframe');
     el.className = 'link';
     el.allow = 'autoplay; fullscreen';
-    if (/^https?:\/\//i.test(url)) el.src = url;
+    if (/^https?:\/\//i.test(url)) linkWindow(url).catch(() => (el.src = url));
     wait();
   } else {
     el = Object.assign(document.createElement('img'), { src: fileUrl(it.file), alt: '' });
@@ -277,15 +291,18 @@ function showAlert() {
   el.append(Object.assign(document.createElement('h1'), { textContent: a.title }));
   if (a.text) el.append(Object.assign(document.createElement('p'), { textContent: a.text }));
   stage.append(el);
+  hideLink();
 }
 
 if (M.kind === 'page') {
   const f = document.createElement('iframe');
-  // Web page content runs sandboxed in its own origin, so it can't reach the player's settings.
-  f.sandbox = 'allow-scripts allow-forms allow-popups';
-  f.src = fileUrl('index.html');
+  // Player boxes serve the page from its own local address (M.pages): a real origin for its storage
+  // and API calls, and a different one from the player's, so it can't reach the player's commands.
+  // The web player's page is already just a browser page. Otherwise, fall back to a sandbox.
+  if (M.pages) f.src = M.pages + 'index.html';
+  else if (M.web) f.src = fileUrl('index.html');
+  else { f.sandbox = 'allow-scripts allow-forms allow-popups'; f.src = fileUrl('index.html'); }
   f.allow = 'autoplay; fullscreen';
-  f.onload = () => { try { f.contentWindow.addEventListener('keydown', onKey); } catch {} };
   stage.replaceChildren(f);
 } else if (M.kind === 'playlist' && ITEMS.length) {
   showItem();
@@ -304,6 +321,7 @@ function onKey(e) {
   // O on a keyboard, or the Menu button on a TV remote.
   const open = ((e.key === 'o' || e.key === 'O') && !typing && !e.ctrlKey && !e.altKey && !e.metaKey) || e.key === 'ContextMenu' || e.key === 'F1';
   if (open) { e.preventDefault(); toggle(); }
+  else if ((e.key === 'q' || e.key === 'Q') && !typing && !M.web && !e.ctrlKey && !e.altKey && !e.metaKey) call('exit_player'); // Q quits the player
   else if (document.body.classList.contains('panel-open') && e.key.startsWith('Arrow') && !typing && !e.target.closest?.('[role=tab]')) {
     // TV remotes have arrows, not Tab: move between the panel's controls in order.
     const all = [...panel.querySelectorAll('button, input, select')].filter((el) => el.offsetParent && !el.disabled);
@@ -316,7 +334,16 @@ function onKey(e) {
   touch();
 }
 addEventListener('keydown', onKey);
+// Web pages and links play in frames. A frame that takes the keyboard would swallow O and the
+// remote's Menu button, so screen content never keeps focus.
+addEventListener('blur', () => setTimeout(() => {
+  if (document.activeElement?.tagName === 'IFRAME' && !document.body.classList.contains('panel-open')) {
+    document.activeElement.blur();
+    window.focus();
+  }
+}, 0));
 addEventListener('pointerdown', touch);
+addEventListener('contextmenu', (e) => { e.preventDefault(); toggle(); }); // right-click opens the options too
 
 function touch() {
   clearTimeout(idle);
@@ -326,6 +353,7 @@ function toggle(open = !document.body.classList.contains('panel-open')) {
   document.body.classList.toggle('panel-open', open);
   clearInterval(poll);
   if (open) {
+    hideLink();
     refresh();
     poll = setInterval(refresh, 3000);
     touch();
@@ -333,6 +361,8 @@ function toggle(open = !document.body.classList.contains('panel-open')) {
   } else {
     clearTimeout(idle);
     document.activeElement?.blur();
+    const it = M.kind === 'playlist' && ITEMS[i];
+    if (it?.kind === 'link' && /^https?:\/\//i.test(String(it.data?.url))) linkWindow(String(it.data.url)).catch(() => {});
   }
 }
 

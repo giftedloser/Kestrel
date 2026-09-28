@@ -479,6 +479,7 @@ pub fn manifest(home: &Path, host: &str) -> Value {
         "slots": state["schedule"].as_array().map_or(0, Vec::len),
         "scheduled": rid.is_some() && rid.as_deref() != state["release"].as_str(),
         "version": VERSION,
+        "pages": PAGE_PORT.get().map(|p| format!("http://127.0.0.1:{p}/")),
         // The running app already knows; tests and first start read the settings.
         "setup": SHARED.get().map_or_else(|| Config::load(home).is_err(), |sh| sh.cfg.lock().unwrap().is_none()),
     })
@@ -540,7 +541,7 @@ fn nmcli(args: &[&str]) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn wifi_scan() -> Result<Value, String> {
+async fn wifi_scan() -> Result<Value, String> {
     if cfg!(target_os = "android") {
         return Err("On Android TV and Fire TV, use the device's own network settings.".into());
     }
@@ -559,7 +560,7 @@ fn wifi_scan() -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn wifi_connect(ssid: String, password: String) -> Result<String, String> {
+async fn wifi_connect(ssid: String, password: String) -> Result<String, String> {
     if cfg!(target_os = "android") {
         return Err("On Android TV and Fire TV, use the device's own network settings.".into());
     }
@@ -592,8 +593,10 @@ pub struct Shared {
     wake: Mutex<mpsc::Sender<()>>,
 }
 
+// The commands below shell out (reg, netsh, nmcli) or call the hub. They're async so they run off
+// the main thread; a slow one there would stall the window, including the link window.
 #[tauri::command]
-fn info(shared: tauri::State<'_, Arc<Shared>>) -> Value {
+async fn info(shared: tauri::State<'_, Arc<Shared>>) -> Result<Value, String> {
     let cfg = shared.cfg.lock().unwrap().clone();
     let st = shared.status.lock().unwrap();
     let wifi = if cfg!(windows) {
@@ -602,7 +605,7 @@ fn info(shared: tauri::State<'_, Arc<Shared>>) -> Value {
         nmcli(&["-t", "-f", "ACTIVE,SSID", "dev", "wifi"]).ok().and_then(|o| o.lines().map(nm_fields).find(|f| f.len() >= 2 && f[0] == "yes").map(|f| json!(f[1])))
             .unwrap_or(Value::Null)
     };
-    json!({
+    Ok(json!({
         "manifest": manifest(&shared.home, &shared.host),
         "server": cfg.as_ref().map(|c| c.server.clone()),
         "hasToken": cfg.as_ref().is_some_and(|c| !c.token.is_empty()),
@@ -613,11 +616,11 @@ fn info(shared: tauri::State<'_, Arc<Shared>>) -> Value {
         "wifi": wifi,
         "windows": cfg!(windows),
         "autostart": autostart(),
-    })
+    }))
 }
 
 #[tauri::command]
-fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, token: String, ca: String, name: Option<String>) -> Result<String, String> {
+async fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, token: String, ca: String, name: Option<String>) -> Result<String, String> {
     let server = server.trim().trim_end_matches('/').to_string();
     if !(server.starts_with("https://") || server.starts_with("http://")) {
         return Err("Enter the hub address, like https://crosswind.example.local:8443.".into());
@@ -691,11 +694,66 @@ fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), String> 
     }
 }
 
+/// Web links show in their own window over the player, since many sites (Google, most news sites)
+/// refuse to load inside a frame. The window never takes the keyboard, so O and Menu keep working,
+/// and it has no access to the player's commands.
+// async: creating a window from a plain command deadlocks on Windows.
+#[tauri::command]
+async fn show_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        let parsed: tauri::Url = url.parse().map_err(|_| "Not a web address.".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("Only http and https links can be shown.".into());
+        }
+        let main = app.get_webview_window("main").ok_or("no player window")?;
+        let (pos, size) = (main.outer_position().map_err(|e| e.to_string())?, main.outer_size().map_err(|e| e.to_string())?);
+        let link = match app.get_webview_window("link") {
+            Some(w) => {
+                // Only load when the address changes; showing it again keeps the page as it was.
+                if w.url().ok().as_ref() != Some(&parsed) {
+                    w.navigate(parsed).map_err(|e| e.to_string())?;
+                }
+                w
+            }
+            None => tauri::WebviewWindowBuilder::new(&app, "link", tauri::WebviewUrl::External(parsed))
+                .title("Crosswind link")
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focusable(false)
+                .focused(false)
+                .visible(false)
+                .build()
+                .map_err(|e| e.to_string())?,
+        };
+        link.set_position(pos).map_err(|e| e.to_string())?;
+        link.set_size(size).map_err(|e| e.to_string())?;
+        link.show().map_err(|e| e.to_string())?;
+        let _ = link.set_cursor_visible(false);
+        Ok(())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, url);
+        Err("Links play in the page on this device.".into())
+    }
+}
+
+#[tauri::command]
+async fn hide_link(app: tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("link") {
+        let _ = w.hide();
+    }
+}
+
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Windows only: start the player when this user signs in (the Pi uses the desktop autostart instead).
 #[tauri::command]
-fn set_autostart(on: bool) -> Result<bool, String> {
+async fn set_autostart(on: bool) -> Result<bool, String> {
     if !cfg!(windows) {
         return Err("On a Pi the player already starts with the desktop.".into());
     }
@@ -724,6 +782,49 @@ const START_URL: &str = "crosswind://localhost/__crosswind";
 
 /// Set once the app knows where it keeps its files (on Android that's only known after startup).
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
+static PAGE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+/// Web page content is served from its own address, http://127.0.0.1:<port>, rather than the
+/// player's. The page gets a real origin of its own (storage, cookies, normal requests to outside
+/// APIs), and because that origin isn't the player's, it can't reach the player's commands.
+fn serve_pages(home: PathBuf, host: String) {
+    use std::io::Write;
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else { return };
+    let Ok(addr) = listener.local_addr() else { return };
+    let _ = PAGE_PORT.set(addr.port());
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let (home, host) = (home.clone(), host.clone());
+            std::thread::spawn(move || {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16384 {
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_string();
+                let mut parts = line.split(' ');
+                let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
+                let (status, ctype, body) = if method != "GET" && method != "HEAD" {
+                    (405, "text/plain", b"method not allowed".to_vec())
+                } else if path.trim_start_matches('/').starts_with("__crosswind") {
+                    (404, "text/plain", b"not found".to_vec()) // the stage stays on the player's own origin
+                } else {
+                    serve(&home, &host, path)
+                };
+                let reason = match status { 200 => "OK", 403 => "Forbidden", 405 => "Method Not Allowed", _ => "Not Found" };
+                let head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
+                let _ = conn.write_all(head.as_bytes());
+                if method != "HEAD" {
+                    let _ = conn.write_all(&body);
+                }
+            });
+        }
+    });
+}
 
 fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     let url = tauri::WebviewUrl::CustomProtocol(START_URL.parse().unwrap());
@@ -748,7 +849,7 @@ fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![info, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect])
+        .invoke_handler(tauri::generate_handler![info, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect, show_link, hide_link])
         .register_uri_scheme_protocol("crosswind", move |_ctx, req| {
             let (status, ctype, body) = match SHARED.get() {
                 Some(sh) => serve(&sh.home, &sh.host, req.uri().path()),
@@ -781,6 +882,7 @@ pub fn run() {
                 wake: Mutex::new(wake),
             });
             let _ = SHARED.set(shared.clone());
+            serve_pages(home.clone(), shared.host.clone());
             app.manage(shared.clone());
             let sync = shared;
             let window = open_window(app)?;
