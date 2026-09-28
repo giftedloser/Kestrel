@@ -93,8 +93,10 @@ export const addScreen = (host: string, label: string, location: string) => post
 export const editScreen = (host: string, fields: { label?: string; location?: string; group?: string; settings?: Settings; schedule?: Slot[] }) =>
   post("/api/edit", { host, ...fields });
 export const requestScreenshot = (host: string) => post("/api/screenshot", { host });
-export const setupHub = (data: string, password: string, token: string, port: number, cert: string, key: string) =>
-  call<string>("setup_hub", { data, password, token, port, cert, key });
+export const setupHub = (data: string, password: string, token: string, port: number, cert: string, key: string, update = false) =>
+  call<string>("setup_hub", { data, password, token, port, cert, key, update });
+/** The port of a hub already set up in this data folder, or null. Desktop app only. */
+export const existingHub = (data: string) => (inTauri ? invoke<number | null>("existing_hub", { data }) : Promise.resolve(null));
 
 /** The latest screenshot from a screen, as an object URL. Refetched when shot_at changes. */
 const shots = new Map<string, { at: number; url: Promise<string> }>();

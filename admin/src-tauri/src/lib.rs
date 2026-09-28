@@ -87,27 +87,36 @@ async fn api_bytes(state: tauri::State<'_, State>, path: String) -> Result<tauri
 /// prompt) copies this program there and registers a startup task that runs it as `--hub` in the
 /// background, restarting it if it ever stops. Opens the port in Windows Firewall.
 #[tauri::command]
-async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String) -> Result<String, String> {
+async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String, update: Option<bool>) -> Result<String, String> {
     let data = std::path::PathBuf::from(data.trim());
+    // Updating keeps hub.json (password, token, port, certificate) and only installs this version.
+    let (port, cert) = if update.unwrap_or(false) {
+        let cfg = existing(&data).ok_or("There's no hub in that folder to update.")?;
+        (cfg["port"].as_u64().map_or(8443, |p| p as u16), cfg["cert"].as_str().unwrap_or("").to_string())
+    } else {
+        (port, cert)
+    };
     if !cfg!(windows) {
         return Err("On Linux, run crosswind-admin --hub <data folder> as a service instead.".into());
     }
     if !data.is_absolute() {
         return Err("Choose a full folder path, like D:\\Crosswind.".into());
     }
-    if password.chars().count() < 8 {
-        return Err("Use an admin password of at least 8 characters.".into());
+    if !update.unwrap_or(false) {
+        if password.chars().count() < 8 {
+            return Err("Use an admin password of at least 8 characters.".into());
+        }
+        if token.chars().count() < 16 {
+            return Err("Use a player token of at least 16 characters.".into());
+        }
+        if port < 1024 {
+            return Err("Use a port from 1024 to 65535. 8443 is a good choice.".into());
+        }
+        if cert.trim().is_empty() != key.trim().is_empty() {
+            return Err("For HTTPS, choose both the certificate file and its key file.".into());
+        }
+        hub::write_config(&data, &password, &token, port, cert.trim(), key.trim())?;
     }
-    if token.chars().count() < 16 {
-        return Err("Use a player token of at least 16 characters.".into());
-    }
-    if port < 1024 {
-        return Err("Use a port from 1024 to 65535. 8443 is a good choice.".into());
-    }
-    if cert.trim().is_empty() != key.trim().is_empty() {
-        return Err("For HTTPS, choose both the certificate file and its key file.".into());
-    }
-    hub::write_config(&data, &password, &token, port, cert.trim(), key.trim())?;
 
     let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -151,6 +160,18 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     Err(format!("The hub was set up but isn't answering on port {port} yet. Check {} for errors.", data.join("hub.log").display()))
 }
 
+/// hub.json in a data folder, if a hub has been set up there.
+fn existing(data: &std::path::Path) -> Option<Value> {
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(data.join("hub.json")).ok()?).ok()?;
+    cfg["token_sha256"].is_string().then_some(cfg)
+}
+
+/// The port of the hub already set up in this folder, so setup can offer to update it instead.
+#[tauri::command]
+fn existing_hub(data: String) -> Option<u16> {
+    existing(std::path::Path::new(data.trim())).map(|c| c["port"].as_u64().unwrap_or(8443) as u16)
+}
+
 async fn tokio_sleep(ms: u64) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
 }
@@ -191,7 +212,7 @@ pub fn admin_assets() -> std::collections::HashMap<String, Vec<u8>> {
 pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
-        .invoke_handler(tauri::generate_handler![connect, api, api_bytes, setup_hub])
+        .invoke_handler(tauri::generate_handler![connect, api, api_bytes, setup_hub, existing_hub])
         .run(tauri::generate_context!())
         .expect("error while running Crosswind admin");
 }

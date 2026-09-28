@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { connect, demoParam, isWeb, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState } from "./hub";
+import { connect, demoParam, existingHub, isWeb, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState } from "./hub";
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
@@ -35,9 +35,29 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<{ url: string; hub: HubState } | null>(null);
   const [copied, setCopied] = useState("");
+  const [existing, setExisting] = useState<number | null>(null);
+  const [updated, setUpdated] = useState("");
+  useEffect(() => {
+    existingHub(data).then(setExisting, () => setExisting(null));
+  }, [data]);
+
+  // A hub is already set up in this folder: install this version and keep its password, token, and screens.
+  async function update() {
+    setBusy(true);
+    setError("");
+    try {
+      const url = await setupHub(data.trim(), "", "", 0, "", "", true);
+      remember("url", url);
+      setUpdated(url);
+    } catch (err) {
+      setError(String(err));
+    }
+    setBusy(false);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (existing) return update();
     if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Crosswind or D:\\Crosswind.");
     if (password.length < 8) return setError("Use an admin password of at least 8 characters.");
     if (password !== confirm) return setError("The two passwords don't match.");
@@ -58,6 +78,22 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   }
 
   const copy = (what: string, text: string) => navigator.clipboard.writeText(text).then(() => setCopied(what), () => {});
+
+  if (updated)
+    return (
+      <Modal title="Hub updated" onClose={onClose}>
+        <div className="modal-body">
+          <p className="copy-sm muted">The hub is running this version of Crosswind. Its password, player token, screens, and content are the same as before.</p>
+          <div className="field">
+            <span>Hub address</span>
+            <div className="copy-row"><code>{updated}</code></div>
+          </div>
+          <div className="modal-actions">
+            <button className="btn primary" onClick={onClose}>Sign in</button>
+          </div>
+        </div>
+      </Modal>
+    );
 
   if (done)
     return (
@@ -87,6 +123,9 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
           <span>Data folder</span>
           <input value={data} onChange={(e) => { setData(e.target.value); setError(""); }} spellCheck={false} />
         </label>
+        {existing ? (
+          <p className="notice">This folder already has a hub, on port {existing}. Update it to this version of Crosswind. Its password, player token, screens, and content stay as they are.</p>
+        ) : (<>
         <div className="two">
           <label className="field">
             <span>Admin password</span>
@@ -118,10 +157,11 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
             </label>
           </div>
         </details>
+        </>)}
         {error && <p className="error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy}>{busy ? "Setting up…" : "Set up hub"}</button>
+          <button className="btn primary" disabled={busy}>{busy ? (existing ? "Updating…" : "Setting up…") : existing ? "Update hub" : "Set up hub"}</button>
         </div>
       </form>
     </Modal>

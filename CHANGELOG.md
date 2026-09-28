@@ -9,6 +9,7 @@ Built for bigger installs. In a test with 50 screens each downloading 150 MB at 
 - Players download to disk and allow up to 30 minutes, so big playlists arrive over busy Wi-Fi and fit on small devices.
 - The player's API relay only reaches public internet addresses.
 - Hub setup works with data folder names that contain an apostrophe.
+- **Update hub:** running hub setup on a folder that already has a hub updates it in place and keeps its password, player token, screens, and content.
 
 ## 1.0.0
 
