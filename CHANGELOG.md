@@ -12,4 +12,8 @@ The first release.
 - **Schedules** by day of week and time of day, which keep running offline.
 - **Display settings** per screen: orientation, resolution, fit, fill, or stretch, zoom, looping, and seconds per image.
 - **Emergency messages** over every screen or one group.
+- **Web pages and links that just work.** Pages get their own storage, API access, and keyboard, and APIs without CORS headers are fetched by the player. Web links open full screen even for sites that refuse to be framed.
+- **Device type** on every screen: Windows, Raspberry Pi, Android, or Web browser.
+- **Settings** with a light, dark, or match-Windows theme.
+- **On the screen:** O, the remote's Menu button, F1, or right-click opens the options, and Q quits.
 - **Security.** The admin password and player token are stored hashed. Repeated wrong passwords lock that address out for 5 minutes. Browser sign-ins use secure session cookies, and web page content on screens runs sandboxed.
