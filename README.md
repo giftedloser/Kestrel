@@ -1,4 +1,5 @@
-<p align="center"><img src="icon.svg" width="88" alt="Crosswind icon"></p>
+<p align="center"><img width="940" height="222" alt="image" src="https://github.com/user-attachments/assets/f8b1ae7e-a86f-49c2-9f76-63fe3efa818e" />
+
 
 <h1 align="center">Crosswind</h1>
 
