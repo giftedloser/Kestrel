@@ -126,7 +126,7 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
          Start-ScheduledTask -TaskName 'Crosswind Hub'\n",
         exe = q(&exe),
         hub = q(&hub_exe),
-        data = data.display(),
+        data = q(&data), // a folder name with an apostrophe would otherwise break the script
     );
     let ps1 = data.join("setup-hub.ps1");
     std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
