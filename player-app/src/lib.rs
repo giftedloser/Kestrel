@@ -796,14 +796,42 @@ fn with_helper(html: &[u8]) -> Vec<u8> {
     format!("{}<script>{PAGE_HELPER}</script>{}", &text[..at], &text[at..]).into_bytes()
 }
 
+/// Resolves a URL's host and returns one public address for it, or None if it isn't public.
+/// The relay only reaches the public internet, so a page can't use it to read the local network.
+fn public_addr(url: &reqwest::Url) -> Option<std::net::SocketAddr> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    let host = url.host_str()?;
+    let addrs: Vec<std::net::SocketAddr> = (host, url.port_or_known_default()?).to_socket_addrs().ok()?.collect();
+    let public = |ip: IpAddr| match ip {
+        IpAddr::V4(v) => !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.is_multicast()
+            || v.octets()[0] == 100 && (64..128).contains(&v.octets()[1])), // carrier-grade NAT
+        IpAddr::V6(v) => !(v.is_loopback() || v.is_unspecified() || v.is_multicast()
+            || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80 // unique-local, link-local
+            || v.to_ipv4_mapped().is_some_and(|m| m.is_private() || m.is_loopback() || m.is_link_local())),
+    };
+    // Every address the name resolves to must be public, not just the first.
+    (!addrs.is_empty() && addrs.iter().all(|a| public(a.ip()))).then(|| addrs[0])
+}
+
 /// Fetches a GET request for a web page when the API it calls sends no CORS headers.
-/// ponytail: plain GET with a 20s timeout and a 10MB cap; add headers or POST if a page needs them.
+/// Public addresses only (checked on every redirect, and pinned so DNS can't change underneath).
+/// ponytail: plain GET, 20s timeout, 10MB cap; add headers or POST if a page needs them.
 fn relay(url: &str) -> (u16, &'static str, Vec<u8>) {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return (403, "text/plain", b"only http and https".to_vec());
+    let refused = |why: &str| (403, "text/plain", why.as_bytes().to_vec());
+    let Ok(parsed) = reqwest::Url::parse(url) else { return refused("not a web address") };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return refused("only http and https");
     }
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).build();
-    let Ok(res) = client.and_then(|c| c.get(url).header("Accept", "application/json, */*").send()) else {
+    let Some(addr) = public_addr(&parsed) else { return refused("only public internet addresses") };
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 || public_addr(attempt.url()).is_none() { attempt.stop() } else { attempt.follow() }
+    });
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(redirects)
+        .resolve(parsed.host_str().unwrap_or_default(), addr)
+        .build();
+    let Ok(res) = client.and_then(|c| c.get(parsed).header("Accept", "application/json, */*").send()) else {
         return (404, "text/plain", b"unreachable".to_vec());
     };
     let status = res.status().as_u16();
