@@ -1,4 +1,4 @@
-"""Adds Crosswind's Android pieces to the project that `tauri android init` generates in gen/android.
+"""Adds Kestrel's Android pieces to the project that `tauri android init` generates in gen/android.
 
 Run from player-app/ after `tauri android init`:
   python android/patch.py

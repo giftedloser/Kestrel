@@ -1,4 +1,4 @@
-//! Crosswind admin: a desktop client for the hub's admin API.
+//! Kestrel admin: a desktop client for the hub's admin API.
 //! HTTP goes through Rust so the hub's self-signed certificate and basic auth stay out of the webview.
 use serde_json::Value;
 use std::sync::Mutex;
@@ -100,7 +100,7 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
         return Err("On Linux, run crosswind-admin --hub <data folder> as a service instead.".into());
     }
     if !data.is_absolute() {
-        return Err("Choose a full folder path, like D:\\Crosswind.".into());
+        return Err("Choose a full folder path, like D:\\Kestrel.".into());
     }
     if !update.unwrap_or(false) {
         if password.chars().count() < 8 {
@@ -120,19 +120,22 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
 
     let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let hub_exe = data.join("crosswind-hub.exe");
+    let hub_exe = data.join("kestrel-hub.exe");
+    // Hubs set up before the rename run as the "Crosswind Hub" task: stop and remove it, and its firewall rule.
     let script = format!(
-        "try {{ schtasks /End /TN 'Crosswind Hub' *> $null }} catch {{}}\n\
+        "try {{ schtasks /End /TN 'Kestrel Hub' *> $null }} catch {{}}\n\
+         try {{ schtasks /End /TN 'Crosswind Hub' *> $null; schtasks /Delete /TN 'Crosswind Hub' /F *> $null }} catch {{}}\n\
+         Get-NetFirewallRule -DisplayName 'Crosswind Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n\
          $ErrorActionPreference = 'Stop'\n\
          Start-Sleep -Seconds 1\n\
          Copy-Item -LiteralPath '{exe}' -Destination '{hub}' -Force\n\
          $a = New-ScheduledTaskAction -Execute '{hub}' -Argument '--hub \"{data}\"'\n\
          $t = New-ScheduledTaskTrigger -AtStartup\n\
          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)\n\
-         Register-ScheduledTask -TaskName 'Crosswind Hub' -Action $a -Trigger $t -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null\n\
-         Get-NetFirewallRule -DisplayName 'Crosswind Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n\
-         New-NetFirewallRule -DisplayName 'Crosswind Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} | Out-Null\n\
-         Start-ScheduledTask -TaskName 'Crosswind Hub'\n",
+         Register-ScheduledTask -TaskName 'Kestrel Hub' -Action $a -Trigger $t -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null\n\
+         Get-NetFirewallRule -DisplayName 'Kestrel Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n\
+         New-NetFirewallRule -DisplayName 'Kestrel Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} | Out-Null\n\
+         Start-ScheduledTask -TaskName 'Kestrel Hub'\n",
         exe = q(&exe),
         hub = q(&hub_exe),
         data = q(&data), // a folder name with an apostrophe would otherwise break the script
@@ -214,5 +217,5 @@ pub fn run() {
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![connect, api, api_bytes, setup_hub, existing_hub])
         .run(tauri::generate_context!())
-        .expect("error while running Crosswind admin");
+        .expect("error while running Kestrel admin");
 }

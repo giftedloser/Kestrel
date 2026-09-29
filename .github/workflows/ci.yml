@@ -37,7 +37,7 @@ jobs:
         run: cargo build
 
       - name: Hub tests
-        run: python test_crosswind.py
+        run: python test_kestrel.py
 
       - name: Player tests
         working-directory: player-app
