@@ -231,18 +231,24 @@ pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![connect, api, api_bytes, setup_hub, existing_hub])
-        // Library previews: kestrel-preview://localhost/<name>/<file> loads that file from the hub. Its own
-        // origin keeps previewed pages apart from the app, and relative paths in a page work.
+        // Library previews: kestrel-preview://localhost/<key>/<name>/<file> loads that file from the hub. Its own
+        // origin keeps previewed pages apart from the app, and relative paths in a page work. The request carries
+        // only the read-only preview key, never the admin password, so a page can't reach the admin API through it.
         .register_asynchronous_uri_scheme_protocol("kestrel-preview", |ctx, req, responder| {
             use tauri::Manager;
-            let conn = ctx.app_handle().state::<State>().0.lock().unwrap().as_ref().map(|c| (c.client.clone(), c.url.clone(), c.password.clone()));
+            let conn = ctx.app_handle().state::<State>().0.lock().unwrap().as_ref().map(|c| (c.client.clone(), c.url.clone()));
             let path = req.uri().path().to_string();
             tauri::async_runtime::spawn(async move {
                 let reply = |status: u16, ctype: String, body: Vec<u8>| {
                     tauri::http::Response::builder().status(status).header("Content-Type", ctype).header("Content-Security-Policy", "sandbox allow-scripts").header("Access-Control-Allow-Origin", "*").body(body).unwrap()
                 };
-                let Some((client, url, password)) = conn else { return responder.respond(reply(401, "text/plain".into(), b"Not connected.".to_vec())) };
-                match client.get(format!("{url}/preview{path}")).basic_auth("admin", Some(&password)).send().await {
+                let Some((client, url)) = conn else { return responder.respond(reply(401, "text/plain".into(), b"Not connected.".to_vec())) };
+                // No dot segments: the URL would resolve them and leave /preview.
+                let dots = path.split('/').any(|seg| matches!(seg.to_ascii_lowercase().replace("%2e", ".").as_str(), "." | ".."));
+                if dots {
+                    return responder.respond(reply(404, "text/plain".into(), b"not found".to_vec()));
+                }
+                match client.get(format!("{url}/preview{path}")).send().await {
                     Ok(res) => {
                         let status = res.status().as_u16();
                         let ctype = res.headers().get("Content-Type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
