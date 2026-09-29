@@ -5,6 +5,8 @@ import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
 import { Modal, Seg } from "./ui";
 import { version } from "../package.json";
+import lockupLight from "./brand/lockup-dark-on-light.svg";
+import lockupDark from "./brand/lockup-light-on-dark.svg";
 import "./App.css";
 
 const saved = (key: string) => {
@@ -207,10 +209,14 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
 
   return (
     <main className="connect">
+      <aside className="connect-brand">
+        <img src={lockupDark} alt="Kestrel" height="28" />
+        <p className="connect-tagline">Every screen, one place.</p>
+        <p className="mono meta">v{version}</p>
+      </aside>
       <form onSubmit={submit} className="connect-card" noValidate>
-        <img src="icon.svg" alt="" width="48" height="48" className="connect-icon" />
-        <div className="wordmark">Kestrel</div>
-        <p className="copy-sm muted">{isWeb ? `Sign in to manage the screens on ${location.host}.` : "Sign in to the hub to manage your screens."}</p>
+        <h1 className="page-title">Sign in</h1>
+        <p className="copy-sm muted">{isWeb ? `Manage the screens on ${location.host}.` : "Sign in to your hub to manage your screens."}</p>
         {!isWeb && (
           <label className="field">
             <span>Hub address</span>
@@ -222,15 +228,18 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
           <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} autoFocus={isWeb} />
         </label>
         {!isWeb && (
-          <label className="field">
-            <span>
-              Certificate file <em>only if the hub uses a self-signed certificate</em>
-            </span>
-            <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="C:\crosswind\cert.pem" spellCheck={false} />
-          </label>
+          <details className="more" open={!!caPath}>
+            <summary>Self-signed certificate <em>only if your hub uses one</em></summary>
+            <div className="more-body">
+              <label className="field">
+                <span>Certificate file</span>
+                <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="C:\Kestrel\cert.pem" spellCheck={false} />
+              </label>
+            </div>
+          </details>
         )}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn primary lg" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         {!isWeb && (
           <p className="copy-sm muted center">
             First time? <button type="button" className="link" onClick={() => setSettingUp(true)}>Set up this PC as the hub</button>
@@ -311,27 +320,30 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
   }, [refresh]);
 
   return (
-    <div className="app">
+    <>
       <header className="bar">
-        <div className="brand">
-          <img src="icon.svg" alt="" width="32" height="32" />
-          <div className="wordmark">Kestrel</div>
+        <div className="bar-start">
+          <span className="logo" aria-label="Kestrel">
+            <img className="logo-light" src={lockupLight} alt="" height="24" />
+            <img className="logo-dark" src={lockupDark} alt="" height="24" />
+          </span>
+          <nav className="tabs" aria-label="Sections">
+            {(["screens", "library"] as View[]).map((v) => (
+              <button key={v} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
+                {v === "screens" ? "Screens" : "Library"}
+              </button>
+            ))}
+          </nav>
         </div>
         <div className="bar-actions">
         <button className="btn alert-btn" onClick={() => setComposing(true)}>Message on screens</button>
-        <nav className="tabs" aria-label="Sections">
-          {(["screens", "library"] as View[]).map((v) => (
-            <button key={v} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
-              {v === "screens" ? "Screens" : "Library"}
-            </button>
-          ))}
-        </nav>
         <button className="icon-btn settings-btn" aria-label="Settings" title="Settings" onClick={() => setSettings(true)}>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
         </div>
       </header>
       {settings && <Settings url={url} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
+    <div className="app">
 
       <AlertBanner hub={hub} refresh={refresh} say={say} />
       {composing && <AlertComposer hub={hub} onClose={() => setComposing(false)} refresh={refresh} say={say} />}
@@ -344,6 +356,7 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
         {toast?.text}
       </div>
     </div>
+    </>
   );
 }
 

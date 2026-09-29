@@ -435,8 +435,11 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
 
   return (
     <>
-      <div className="toolbar">
-        <p className="copy-sm muted">{items ? `${items.length} items in the library` : "Loading the library"}</p>
+      <div className="toolbar page-head">
+        <div>
+          <h1 className="page-title">Library</h1>
+          <p className="copy-sm muted">{items ? `${items.length} ${items.length === 1 ? "item" : "items"} · ${size(items.reduce((n, i) => n + i.bytes, 0))}` : "Loading the library"}</p>
+        </div>
         <div className="bar-actions">
           <button className="btn primary" onClick={() => setAdding(true)}>New content</button>
         </div>
@@ -463,11 +466,13 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
                       {i.kind === "playlist" && i.media.length > 1 && <span className="count">{i.media.length}</span>}
                     </div>
                   </div>
-                  <div className="caption">
-                    <span className="host">{i.name}</span>
-                    <span className="state idle">{size(i.bytes)}</span>
+                  <div className="card-body">
+                    <div className="caption">
+                      <span className="host">{i.name.split("/").pop()}</span>
+                      <span className="mono meta">{size(i.bytes)}</span>
+                    </div>
+                    <span className="caption-sub">{[i.name.includes("/") && i.name.split("/")[0], i.used_by.length ? `on ${i.used_by.length} ${i.used_by.length === 1 ? "screen" : "screens"}` : "not on any screen"].filter(Boolean).join(" · ")}</span>
                   </div>
-                  <div className="caption-sub">{i.used_by.length ? `On ${i.used_by.length} ${i.used_by.length === 1 ? "screen" : "screens"}` : "Not on any screen"}</div>
                 </button>
               ))}
             </div>
