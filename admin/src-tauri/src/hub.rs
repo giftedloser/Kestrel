@@ -1,4 +1,4 @@
-//! The Crosswind hub, built into the admin app. Runs headless with `crosswind-admin --hub <data folder>`.
+//! The Kestrel hub, built into the admin app. Runs headless with `crosswind-admin --hub <data folder>`.
 //!
 //! Everything lives in the data folder: content/, releases/, shots/, state.json, and hub.json.
 use base64::Engine;
@@ -858,7 +858,7 @@ impl Hub {
         }
         // The browser admin signs in with its own form, so don't pop up the browser's password box.
         if status == 401 && !from_browser_admin {
-            res = res.with_header(tiny_http::Header::from_bytes("WWW-Authenticate", "Basic realm=\"Crosswind\"").unwrap());
+            res = res.with_header(tiny_http::Header::from_bytes("WWW-Authenticate", "Basic realm=\"Kestrel\"").unwrap());
         }
         let _ = req.respond(res);
     }
@@ -1124,7 +1124,7 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     let password_hash = env("CROSSWIND_PASSWORD").map(|p| sha256(p.as_bytes())).unwrap_or_else(|| s(&cfg["password_sha256"]));
     let token_hash = env("CROSSWIND_TOKEN").map(|t| sha256(t.as_bytes())).unwrap_or_else(|| s(&cfg["token_sha256"]));
     if password_hash.is_empty() || token_hash.is_empty() {
-        return Err(format!("No hub settings in {}. Set this PC up as the hub from Crosswind Admin first.", data.display()));
+        return Err(format!("No hub settings in {}. Set this PC up as the hub from Kestrel Admin first.", data.display()));
     }
     let port: u16 = env("CROSSWIND_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
     let server = if !s(&cfg["cert"]).is_empty() {
@@ -1135,7 +1135,7 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     }
     .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
     let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty()));
-    log(&data, &format!("Crosswind hub serving {} on port {port}", data.display()));
+    log(&data, &format!("Kestrel hub serving {} on port {port}", data.display()));
     let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for req in server.incoming_requests() {
         use std::sync::atomic::Ordering::SeqCst;

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Crosswind Admin",
-  "version": "1.0.1",
+  "productName": "Kestrel Admin",
+  "version": "1.1.0",
   "identifier": "com.crosswind.admin",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Crosswind",
+        "title": "Kestrel",
         "width": 1100,
         "height": 700,
         "minWidth": 720,
@@ -35,8 +35,8 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "publisher": "Crosswind",
-    "shortDescription": "Manage Crosswind screens",
+    "publisher": "Kestrel",
+    "shortDescription": "Manage Kestrel screens",
     "windows": {
       "nsis": {
         "installMode": "currentUser"

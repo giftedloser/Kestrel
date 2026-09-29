@@ -68,7 +68,7 @@ async function webCall<T>(cmd: string, args: Record<string, unknown>): Promise<T
     if (!r.ok) throw json?.error || r.statusText;
     return json as T;
   }
-  throw "This needs the Crosswind Admin app.";
+  throw "This needs the Kestrel Admin app.";
 }
 
 // ponytail: outside Tauri in dev (plain `npm run dev` in a browser) the UI runs against fake data so it can be previewed.

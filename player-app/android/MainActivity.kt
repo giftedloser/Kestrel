@@ -7,7 +7,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
-// Crosswind Player on Android TV, Fire TV, and Android boxes: a signage screen never sleeps,
+// Kestrel Player on Android TV, Fire TV, and Android boxes: a signage screen never sleeps,
 // shows no system bars, and plays muted videos without a tap.
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {

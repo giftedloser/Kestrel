@@ -5,6 +5,8 @@ import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
 import { Modal, Seg } from "./ui";
 import { version } from "../package.json";
+import lockupLight from "./brand/lockup-dark-on-light.svg";
+import lockupDark from "./brand/lockup-light-on-dark.svg";
 import "./App.css";
 
 const saved = (key: string) => {
@@ -24,7 +26,7 @@ const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(18)), (b
 
 /** Makes this PC the hub, then signs in to it. Ends on the address and token the screens need. */
 function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: (s: HubState, url: string) => void }) {
-  const [data, setData] = useState("C:\\Crosswind");
+  const [data, setData] = useState("C:\\Kestrel");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [token, setToken] = useState(newToken);
@@ -40,6 +42,10 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   useEffect(() => {
     existingHub(data).then(setExisting, () => setExisting(null));
   }, [data]);
+  // Hubs set up before the rename live in C:\Crosswind. Start there if one does, so Update hub finds it.
+  useEffect(() => {
+    existingHub("C:\\Crosswind").then((port) => port && setData("C:\\Crosswind"), () => {});
+  }, []);
 
   // A hub is already set up in this folder: install this version and keep its password, token, and screens.
   async function update() {
@@ -58,7 +64,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (existing) return update();
-    if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Crosswind or D:\\Crosswind.");
+    if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Kestrel or D:\\Kestrel.");
     if (password.length < 8) return setError("Use an admin password of at least 8 characters.");
     if (password !== confirm) return setError("The two passwords don't match.");
     const n = Number(port.trim().split(":").pop()?.replace(/\D/g, "")); // accepts a pasted address like http://host:8443
@@ -83,7 +89,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
     return (
       <Modal title="Hub updated" onClose={onClose}>
         <div className="modal-body">
-          <p className="copy-sm muted">The hub is running this version of Crosswind. Its password, player token, screens, and content are the same as before.</p>
+          <p className="copy-sm muted">The hub is running this version of Kestrel. Its password, player token, screens, and content are the same as before.</p>
           <div className="field">
             <span>Hub address</span>
             <div className="copy-row"><code>{updated}</code></div>
@@ -109,7 +115,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
             <div className="copy-row"><code>{token}</code><button className="btn sm" onClick={() => copy("token", token)}>{copied === "token" ? "Copied" : "Copy"}</button></div>
           </div>
           <div className="modal-actions">
-            <button className="btn primary" onClick={() => onConnected(done.hub, done.url)}>Open Crosswind</button>
+            <button className="btn primary" onClick={() => onConnected(done.hub, done.url)}>Open Kestrel</button>
           </div>
         </div>
       </Modal>
@@ -124,7 +130,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
           <input value={data} onChange={(e) => { setData(e.target.value); setError(""); }} spellCheck={false} />
         </label>
         {existing ? (
-          <p className="notice">This folder already has a hub, on port {existing}. Update it to this version of Crosswind. Its password, player token, screens, and content stay as they are.</p>
+          <p className="notice">This folder already has a hub, on port {existing}. Update it to this version of Kestrel. Its password, player token, screens, and content stay as they are.</p>
         ) : (<>
         <div className="two">
           <label className="field">
@@ -149,11 +155,11 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
           <div className="more-body">
             <label className="field">
               <span>Certificate file (.pem)</span>
-              <input value={cert} onChange={(e) => setCert(e.target.value)} placeholder="C:\Crosswind\cert.pem" spellCheck={false} />
+              <input value={cert} onChange={(e) => setCert(e.target.value)} placeholder="C:\Kestrel\cert.pem" spellCheck={false} />
             </label>
             <label className="field">
               <span>Key file (.pem)</span>
-              <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="C:\Crosswind\key.pem" spellCheck={false} />
+              <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="C:\Kestrel\key.pem" spellCheck={false} />
             </label>
           </div>
         </details>
@@ -203,10 +209,14 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
 
   return (
     <main className="connect">
+      <aside className="connect-brand">
+        <img src={lockupDark} alt="Kestrel" height="28" />
+        <p className="connect-tagline">Every screen, one place.</p>
+        <p className="mono meta">v{version}</p>
+      </aside>
       <form onSubmit={submit} className="connect-card" noValidate>
-        <img src="icon.svg" alt="" width="48" height="48" className="connect-icon" />
-        <div className="wordmark">Crosswind</div>
-        <p className="copy-sm muted">{isWeb ? `Sign in to manage the screens on ${location.host}.` : "Sign in to the hub to manage your screens."}</p>
+        <h1 className="page-title">Sign in</h1>
+        <p className="copy-sm muted">{isWeb ? `Manage the screens on ${location.host}.` : "Sign in to your hub to manage your screens."}</p>
         {!isWeb && (
           <label className="field">
             <span>Hub address</span>
@@ -218,15 +228,18 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
           <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} autoFocus={isWeb} />
         </label>
         {!isWeb && (
-          <label className="field">
-            <span>
-              Certificate file <em>only if the hub uses a self-signed certificate</em>
-            </span>
-            <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="C:\crosswind\cert.pem" spellCheck={false} />
-          </label>
+          <details className="more" open={!!caPath}>
+            <summary>Self-signed certificate <em>only if your hub uses one</em></summary>
+            <div className="more-body">
+              <label className="field">
+                <span>Certificate file</span>
+                <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="C:\Kestrel\cert.pem" spellCheck={false} />
+              </label>
+            </div>
+          </details>
         )}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn primary lg" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         {!isWeb && (
           <p className="copy-sm muted center">
             First time? <button type="button" className="link" onClick={() => setSettingUp(true)}>Set up this PC as the hub</button>
@@ -263,7 +276,7 @@ function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => voi
           <span>Hub</span>
           <p className="copy-sm">{url}</p>
         </div>
-        <p className="hint">Crosswind {version}</p>
+        <p className="hint">Kestrel {version}</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
           <button type="button" className="btn primary" onClick={onClose}>Done</button>
@@ -307,27 +320,30 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
   }, [refresh]);
 
   return (
-    <div className="app">
+    <>
       <header className="bar">
-        <div className="brand">
-          <img src="icon.svg" alt="" width="32" height="32" />
-          <div className="wordmark">Crosswind</div>
+        <div className="bar-start">
+          <span className="logo" aria-label="Kestrel">
+            <img className="logo-light" src={lockupLight} alt="" height="24" />
+            <img className="logo-dark" src={lockupDark} alt="" height="24" />
+          </span>
+          <nav className="tabs" aria-label="Sections">
+            {(["screens", "library"] as View[]).map((v) => (
+              <button key={v} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
+                {v === "screens" ? "Screens" : "Library"}
+              </button>
+            ))}
+          </nav>
         </div>
         <div className="bar-actions">
         <button className="btn alert-btn" onClick={() => setComposing(true)}>Message on screens</button>
-        <nav className="tabs" aria-label="Sections">
-          {(["screens", "library"] as View[]).map((v) => (
-            <button key={v} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
-              {v === "screens" ? "Screens" : "Library"}
-            </button>
-          ))}
-        </nav>
         <button className="icon-btn settings-btn" aria-label="Settings" title="Settings" onClick={() => setSettings(true)}>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
         </div>
       </header>
       {settings && <Settings url={url} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
+    <div className="app">
 
       <AlertBanner hub={hub} refresh={refresh} say={say} />
       {composing && <AlertComposer hub={hub} onClose={() => setComposing(false)} refresh={refresh} say={say} />}
@@ -340,6 +356,7 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
         {toast?.text}
       </div>
     </div>
+    </>
   );
 }
 
