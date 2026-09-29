@@ -1,4 +1,4 @@
-<p align="center"><img src="icon.svg" width="88" alt="Kestrel icon"></p>
+<p align="center"><img width="1536" height="1024" alt="Kestrel" src="https://github.com/user-attachments/assets/cfa5e5c7-49fe-4a89-9b42-8b2ed85ffd57"></p>
 
 <h1 align="center">Kestrel</h1>
 
