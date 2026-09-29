@@ -4,7 +4,7 @@ import {
   act, deleteContent, demoParam, forgetPreviews, jsonUpload, library, putContent, readFiles, readJson, removeFile,
   type HubState, type Item, type PlaylistPlan, type Slide, type Upload,
 } from "./hub";
-import { ago, ConfirmButton, isVideo, Modal, PageGlyph, Seg, SheetClose, size, type Say } from "./ui";
+import { ago, ConfirmButton, ContextMenu, isVideo, Modal, PageGlyph, PagePreview, Seg, SheetClose, size, Thumb, type MenuAt, type Say } from "./ui";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$/;
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,video/mp4,video/webm,application/pdf,.pdf,.html,.htm,.css,.js,.json,.woff,.woff2,.ttf,.otf";
@@ -280,7 +280,51 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
   );
 }
 
-function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose }: { item: Item; hub: HubState; reload: () => void; say: Say; onDeleted: () => void; open: boolean; onClose: () => void }) {
+/** The item full size in the app: a web page running, or a playlist stepping through its files. */
+function Preview({ item, onClose }: { item: Item; onClose: () => void }) {
+  const [i, setI] = useState(0);
+  const n = item.media.length;
+  const file = item.media[i];
+  const step = (d: number) => setI((x) => (x + d + n) % n);
+  useEffect(() => {
+    if (item.kind !== "playlist" || n < 2) return;
+    const t = setTimeout(() => step(1), isVideo(file) ? 15000 : 5000);
+    return () => clearTimeout(t);
+  }, [i, n]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => (e.key === "ArrowRight" ? step(1) : e.key === "ArrowLeft" ? step(-1) : null);
+    if (n > 1) addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [n]);
+  return (
+    <Modal title={item.name} onClose={onClose} wide>
+      <div className="modal-body">
+        <div className="preview-stage">
+          {item.kind === "page" ? (
+            <PagePreview name={item.name} />
+          ) : !n ? (
+            <span className="glass-empty">Nothing in this playlist yet</span>
+          ) : isVideo(file) ? (
+            <Thumb key={file} name={item.name} file={file} play />
+          ) : (
+            <ItemThumb key={file} name={item.name} file={file} />
+          )}
+        </div>
+        {item.kind === "page" ? (
+          <p className="hint">This is the page running inside the app. Parts that load live data from other sites may stay empty here and still work on the screens.</p>
+        ) : n > 1 && (
+          <div className="preview-bar">
+            <button className="btn sm" onClick={() => step(-1)}>Previous</button>
+            <span className="mono meta">{i + 1} of {n} · {file}</span>
+            <button className="btn sm" onClick={() => step(1)}>Next</button>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose, onPreview }: { item: Item; hub: HubState; reload: () => void; say: Say; onDeleted: () => void; open: boolean; onClose: () => void; onPreview: () => void }) {
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState("");
   const names = (hosts: string[]) => hosts.map((h) => hub.players.find((p) => p.host === h)?.label || h).join(", ");
@@ -321,7 +365,10 @@ function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose }: { item
     <aside className={`detail ${open ? "open" : ""}`} aria-label={`${item.name} details`}>
       <SheetClose onClose={onClose} />
       <div className="detail-head">
-        <h2>{item.name}</h2>
+        <div className="detail-title">
+          <h2>{item.name}</h2>
+          <button className="link" onClick={onPreview}>Preview</button>
+        </div>
         <p className="copy-sm muted">{kindLabel(item)}, {size(item.bytes)}</p>
       </div>
       <dl className="facts">
@@ -394,6 +441,8 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
   const [creating, setCreating] = useState<{ name: string; kind: "slide" | "link" } | null>(demoParam("open") === "slide" ? { name: "lobby/welcome", kind: "slide" } : null);
   const [dropped, setDropped] = useState<File[]>();
   const [sheet, setSheet] = useState(false);
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const [previewing, setPreviewing] = useState<Item | null>(null);
   const drop = useDrop((l) => { setDropped(l); setAdding(true); });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSheet(false);
@@ -431,6 +480,37 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
   }
 
   const current = items?.find((i) => i.name === selected);
+  const screenName = (h: string) => hub.players.find((p) => p.host === h)?.label || h;
+
+  function openMenu(e: React.MouseEvent, i: Item) {
+    e.preventDefault();
+    setSelected(i.name);
+    const on = i.used_by.length;
+    setMenu({ x: e.clientX, y: e.clientY, items: [
+      { label: "Preview", onClick: () => setPreviewing(i) },
+      { label: "Open details", onClick: () => setSheet(true) },
+      { label: on ? `Push latest to its ${on === 1 ? "screen" : `${on} screens`}` : "Not on any screen", disabled: !on, onClick: async () => {
+        try {
+          for (const h of i.used_by) await act("push", h, i.name);
+          say(`Pushed the latest ${i.name} to ${i.used_by.map(screenName).join(", ")}.`);
+        } catch (err) {
+          say(String(err), true);
+        }
+      } },
+      "-",
+      { label: on ? "Can't delete while it's on a screen" : "Delete from library", danger: true, disabled: !!on, confirm: "Click again to delete", onClick: async () => {
+        try {
+          await deleteContent(i.name);
+          forgetPreviews(i.name);
+          say(`Deleted ${i.name}.`);
+          setSelected("");
+          reload();
+        } catch (err) {
+          say(String(err), true);
+        }
+      } },
+    ] });
+  }
   const cover = (i: Item) => i.media.find((f) => !isVideo(f) && !/\.link$/i.test(f)) ?? i.media[0];
 
   return (
@@ -455,13 +535,16 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
           ) : (
             <div className="wall">
               {items?.map((i) => (
-                <button key={i.name} className="screen" aria-pressed={i.name === selected} onClick={() => { setSelected(i.name); setSheet(true); }}>
+                <button key={i.name} className="screen" aria-pressed={i.name === selected} onClick={() => { setSelected(i.name); setSheet(true); }} onContextMenu={(e) => openMenu(e, i)}>
                   <div className="glass-frame">
                     <div className="glass cover" aria-hidden="true">
                       {i.kind === "playlist" && i.media[0] ? (
                         <ItemThumb name={i.name} file={cover(i)} />
                       ) : (
-                        <span className="glass-empty page"><PageGlyph />Web page</span>
+                        <>
+                          <span className="glass-empty page"><PageGlyph />Web page</span>
+                          <PagePreview name={i.name} card />
+                        </>
                       )}
                       {i.kind === "playlist" && i.media.length > 1 && <span className="count">{i.media.length}</span>}
                     </div>
@@ -479,7 +562,7 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
           )}
         </section>
         {current ? (
-          <ItemDetail key={current.name} item={current} hub={hub} reload={reload} say={say} onDeleted={() => { setSelected(""); setSheet(false); reload(); }} open={sheet} onClose={() => setSheet(false)} />
+          <ItemDetail key={current.name} item={current} hub={hub} reload={reload} say={say} onDeleted={() => { setSelected(""); setSheet(false); reload(); }} open={sheet} onClose={() => setSheet(false)} onPreview={() => setPreviewing(current)} />
         ) : (
           <aside className="detail placeholder">
             <p className="copy-sm muted">Select an item to push it, edit it, or delete it.</p>
@@ -487,6 +570,8 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
         )}
       </div>
       {sheet && <div className="sheet-backdrop" onClick={() => setSheet(false)} aria-hidden="true" />}
+      {menu && <ContextMenu at={menu} onClose={() => setMenu(null)} />}
+      {previewing && <Preview item={previewing} onClose={() => setPreviewing(null)} />}
       {adding && (
         <NewContent dropped={dropped} onClose={() => { setAdding(false); setDropped(undefined); }} onDone={(n) => { setSelected(n); reload(); }} say={say}
           onNext={(name, kind) => { setAdding(false); setCreating({ name, kind }); }} />

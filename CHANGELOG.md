@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- **Library previews.** Web page cards show the page itself, scaled down. **Preview** in the details panel or the right-click menu opens any item full size: web pages run, and playlists step through their files.
+- **Right-click menus** on screen and library cards for the common actions: push, refresh, screenshot, roll back, preview, remove, and delete.
+- **Show the player token again** from Settings, and make a new one if it's lost. Hubs set up with 1.1.0 or earlier didn't keep the token, so make a new one there and enter it on each screen.
+
 ## 1.1.0
 
 A new name, **Kestrel**, and a new look.

@@ -145,12 +145,13 @@ fn s(v: &Value) -> String {
 pub struct Hub {
     data: PathBuf,
     password_hash: String,
-    token_hash: String,
+    token_hash: Mutex<String>, // replaced by New token in Settings
     lock: Mutex<()>, // ponytail: one lock around state.json, fine for dozens of screens
     content_lock: Mutex<()>, // content folder writes, so a big upload doesn't hold up check-ins
     failures: Mutex<HashMap<String, (u32, f64)>>, // failed sign-ins per address: count, first failure
     tls: bool,
     sessions: Mutex<HashMap<String, f64>>, // browser admin sign-ins: token -> expiry
+    preview_keys: Mutex<HashMap<String, f64>>, // read-only library previews: key -> expiry
     cache: Mutex<(Option<Value>, f64)>,    // state.json in memory, and when it was last written
     assets: HashMap<String, Vec<u8>>,       // the admin app's web files, for the browser admin
 }
@@ -198,7 +199,30 @@ impl Hub {
     pub fn new(data: PathBuf, password_hash: String, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Self {
         let _ = fs::create_dir_all(data.join("content"));
         let _ = fs::create_dir_all(data.join("releases"));
-        Hub { data, password_hash, token_hash, lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((None, 0.0)), sessions: Mutex::new(HashMap::new()), assets }
+        Hub { data, password_hash, token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((None, 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets }
+    }
+
+    fn config(&self) -> Value {
+        fs::read_to_string(self.data.join("hub.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
+    }
+
+    /// The player token, if this hub knows it. Hubs set up before 1.1.1 only kept its hash.
+    fn token(&self) -> Option<String> {
+        std::env::var("KESTREL_TOKEN").ok().filter(|t| !t.is_empty()).or_else(|| self.config()["token"].as_str().map(str::to_string))
+    }
+
+    /// Makes a new player token and starts using it now. Every screen needs the new one.
+    fn new_token(&self) -> Res<String> {
+        if std::env::var("KESTREL_TOKEN").is_ok_and(|t| !t.is_empty()) {
+            return Err("This hub's token comes from KESTREL_TOKEN. Change it there.".into());
+        }
+        let token = random_hex(18);
+        let mut cfg = self.config();
+        cfg["token_sha256"] = json!(sha256(token.as_bytes()));
+        cfg["token"] = json!(token);
+        fs::write(self.data.join("hub.json"), serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())?;
+        *self.token_hash.lock().unwrap_or_else(|e| e.into_inner()) = sha256(token.as_bytes());
+        Ok(token)
     }
 
     /// Too many wrong passwords or tokens from one address in the last few minutes.
@@ -852,9 +876,17 @@ impl Hub {
         let mut res = tiny_http::Response::from_data(body)
             .with_status_code(status)
             .with_header(tiny_http::Header::from_bytes("Content-Type", ctype).unwrap())
-            .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+            .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap())
+            // Hub setup reads this to confirm the hub it just started is the one answering on the port.
+            .with_header(tiny_http::Header::from_bytes("X-Kestrel-Hub", env!("CARGO_PKG_VERSION")).unwrap());
         for (k, v) in headers {
             res = res.with_header(tiny_http::Header::from_bytes(k, v.as_bytes()).unwrap());
+        }
+        // Previewed pages run scripts, but never with the admin's sign-in, even if opened on their own.
+        if path.starts_with("/preview/") {
+            res = res.with_header(tiny_http::Header::from_bytes("Content-Security-Policy", "sandbox allow-scripts").unwrap());
+            // A sandboxed page has no origin of its own; its module scripts still need to load.
+            res = res.with_header(tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap());
         }
         // The browser admin signs in with its own form, so don't pop up the browser's password box.
         if status == 401 && !from_browser_admin {
@@ -883,7 +915,7 @@ impl Hub {
             // Browser admin: a session cookie, plus a custom header on changes, which other sites can't send.
             || (cookie(req, "kestrel_session").is_some_and(|t| self.session_ok(&t))
                 && (*req.method() == tiny_http::Method::Get || header("X-Kestrel") == "1"));
-        let player = !token.is_empty() && same(&sha256(token.as_bytes()), &self.token_hash);
+        let player = !token.is_empty() && same(&sha256(token.as_bytes()), &self.token_hash.lock().unwrap_or_else(|e| e.into_inner()));
         if basic && !admin_pw {
             self.failed(&ip);
         }
@@ -919,6 +951,33 @@ impl Hub {
             ("GET", "/api/content/file") if admin => {
                 let (name, file) = (q("name"), q("path"));
                 match safe_rel(&file) {
+                    Ok(rel) if self.content_names().contains(&name) && self.content().join(&name).join(&rel).is_file() => {
+                        (200, mime(&rel), fs::read(self.content().join(&name).join(&rel)).unwrap_or_default())
+                    }
+                    _ => not_found("no such file"),
+                }
+            }
+            ("GET", "/api/token") if admin => json_reply(Ok(json!({ "token": self.token() }))),
+            ("POST", "/api/token") if admin => json_reply(self.new_token().map(|t| json!({ "token": t }))),
+            ("GET", "/api/preview-key") if admin => {
+                let key = random_hex(16);
+                let mut keys = self.preview_keys.lock().unwrap_or_else(PoisonError::into_inner);
+                keys.retain(|_, exp| *exp > now());
+                keys.insert(key.clone(), now() + SESSION_SECS);
+                json_reply(Ok(json!({ "key": key })))
+            }
+            // /preview/<key>/<name>/<file>: a library item's files at their own paths, so a previewed web page
+            // finds its images and scripts. The key only reads the library; a sandboxed page sends no sign-in cookie.
+            ("GET", p) if p.starts_with("/preview/") => {
+                let Some((key, rest)) = p["/preview/".len()..].split_once('/') else { return not_found("no such file") };
+                if !admin && !self.preview_keys.lock().unwrap_or_else(PoisonError::into_inner).get(key).is_some_and(|exp| *exp > now()) {
+                    return unauthorized;
+                }
+                let (name, rel) = rest.split_once('/').unwrap_or((rest, ""));
+                let path_part = |v: &str| decode(&v.replace('+', "%2B")); // a + in a path is a plus, not a space
+                let (name, rel) = (path_part(name), path_part(rel));
+                let rel = if rel.is_empty() || rel.ends_with('/') { format!("{rel}index.html") } else { rel };
+                match safe_rel(&rel) {
                     Ok(rel) if self.content_names().contains(&name) && self.content().join(&name).join(&rel).is_file() => {
                         (200, mime(&rel), fs::read(self.content().join(&name).join(&rel)).unwrap_or_default())
                     }
@@ -1113,7 +1172,8 @@ fn chrono_like_now() -> String {
 /// hub.json in the data folder: hashed password and token, port, and optional TLS files.
 pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &str, key: &str) -> Res<()> {
     fs::create_dir_all(data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
-    let cfg = json!({ "password_sha256": sha256(password.as_bytes()), "token_sha256": sha256(token.as_bytes()), "port": port, "cert": cert, "key": key });
+    // The token is kept as well as its hash so Settings can show it again; screens store it in plain text anyway.
+    let cfg = json!({ "password_sha256": sha256(password.as_bytes()), "token_sha256": sha256(token.as_bytes()), "token": token, "port": port, "cert": cert, "key": key });
     fs::write(data.join("hub.json"), serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())
 }
 

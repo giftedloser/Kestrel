@@ -92,6 +92,10 @@ export const act = (action: Action, host: string, content?: string) => post(`/ap
 export const addScreen = (host: string, label: string, location: string) => post("/api/add", { host, label, location });
 export const editScreen = (host: string, fields: { label?: string; location?: string; group?: string; settings?: Settings; schedule?: Slot[] }) =>
   post("/api/edit", { host, ...fields });
+/** The player token screens connect with, or null if this hub only kept its hash. */
+export const playerToken = () => call<{ token: string | null }>("api", { path: "/api/token" }).then((r) => r.token);
+/** Replaces the player token. Every screen needs the new one. */
+export const replaceToken = () => post<{ token: string }>("/api/token", {}).then((r) => r.token);
 export const requestScreenshot = (host: string) => post("/api/screenshot", { host });
 export const setupHub = (data: string, password: string, token: string, port: number, cert: string, key: string, update = false) =>
   call<string>("setup_hub", { data, password, token, port, cert, key, update });
@@ -138,6 +142,16 @@ export function preview(name: string, file: string): Promise<string> {
     previews.set(key, call<ArrayBuffer>("api_bytes", { path }).then((b) => URL.createObjectURL(new Blob([b], type ? { type } : {}))));
   }
   return previews.get(key)!;
+}
+const DEMO_PAGE = "data:text/html," + encodeURIComponent('<body style="margin:0;display:grid;place-items:center;height:100vh;background:#201e1d;color:#f3f2f2;font:800 120px system-ui">Web page</body>');
+let previewKey: Promise<string> | undefined;
+/** Where a library web page loads for a preview: through the desktop app, or straight from the hub in the browser admin. */
+export async function pageUrl(name: string) {
+  if (!inTauri && !isWeb) return DEMO_PAGE;
+  previewKey ??= call<{ key: string }>("api", { path: "/api/preview-key" }).then((r) => r.key);
+  const at = `/${await previewKey}/${encodeURIComponent(name)}/index.html`;
+  if (inTauri) return (navigator.userAgent.includes("Windows") ? "http://kestrel-preview.localhost" : "kestrel-preview://localhost") + at;
+  return `/preview${at}`;
 }
 export const forgetPreviews = (name: string) => {
   for (const [k, url] of previews)

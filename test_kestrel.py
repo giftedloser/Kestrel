@@ -282,6 +282,19 @@ try:
     new = call("/api/webcode", {"host": "grill-menu-1", "reset": True})[1]["code"]
     assert new != code and status_of(lambda: raw(f"/p/{code}")) == 404
 
+    # library previews: a read-only key in the path, served sandboxed so a page never runs as the admin
+    key = call("/api/preview-key")[1]["key"]
+    r = raw(f"/preview/{key}/sunrise-cafe%2Fmain/index.html")
+    assert r.read() == b"sunrise" and r.headers["Content-Security-Policy"] == "sandbox allow-scripts"
+    assert status_of(lambda: raw("/preview/not-a-key/sunrise-cafe%2Fmain/index.html")) == 401
+    assert status_of(lambda: raw(f"/preview/{key}/sunrise-cafe%2Fmain/..%2F..%2Fhub.json")) == 404
+    assert status_of(lambda: raw(f"/preview/{key}/sunrise-cafe%2Fmain/")) == 200, "a folder serves its index.html"
+
+    # Settings shows the player token to admins only; a token set by KESTREL_TOKEN can't be replaced from the app
+    assert call("/api/token") == (200, {"token": "tok"})
+    assert status_of(lambda: raw("/api/token", headers={"X-Kestrel-Token": "tok"})) == 401, "screens can't read the token"
+    assert call("/api/token", {})[0] == 400
+
     assert call("/api/forget", {"host": "grill-menu-1"})[0] == 200 and [p["host"] for p in call("/api/state")[1]["players"]] == ["cafe-1"]
     # too many wrong passwords from one address: it waits, even with the right password
     wrong = lambda: raw("/api/state", headers={"Authorization": "Basic " + base64.b64encode(b"a:nope").decode()})
