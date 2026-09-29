@@ -1,8 +1,8 @@
 [package]
 name = "crosswind-player"
-version = "1.0.1"
-description = "Crosswind player"
-authors = ["Crosswind"]
+version = "1.1.0"
+description = "Kestrel player"
+authors = ["Kestrel"]
 edition = "2021"
 
 [lib]

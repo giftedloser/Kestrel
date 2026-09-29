@@ -1,4 +1,4 @@
-//! Crosswind player: a fullscreen window that shows whatever the hub last pushed to this screen.
+//! Kestrel player: a fullscreen window that shows whatever the hub last pushed to this screen.
 //!
 //! The screen never depends on the hub being up. Content is only swapped after a full, checked
 //! download, and the window always serves the last good release from local disk.
@@ -724,7 +724,7 @@ async fn show_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
                 w
             }
             None => tauri::WebviewWindowBuilder::new(&app, "link", tauri::WebviewUrl::External(parsed))
-                .title("Crosswind link")
+                .title("Kestrel link")
                 .decorations(false)
                 .always_on_top(true)
                 .skip_taskbar(true)
@@ -765,14 +765,16 @@ async fn set_autostart(on: bool) -> Result<bool, String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = format!("\"{}\"", exe.display());
-    let args: Vec<&str> = if on { vec!["add", RUN_KEY, "/v", "Crosswind Player", "/t", "REG_SZ", "/d", &exe, "/f"] } else { vec!["delete", RUN_KEY, "/v", "Crosswind Player", "/f"] };
+    // The player was called Crosswind Player before the rename; drop that entry so it doesn't start twice.
+    let _ = std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", "Crosswind Player", "/f"]).output();
+    let args: Vec<&str> = if on { vec!["add", RUN_KEY, "/v", "Kestrel Player", "/t", "REG_SZ", "/d", &exe, "/f"] } else { vec!["delete", RUN_KEY, "/v", "Kestrel Player", "/f"] };
     let ok = std::process::Command::new("reg").args(&args).output().map_err(|e| e.to_string())?.status.success();
     if ok || !on { Ok(autostart()) } else { Err("Couldn't change the Windows startup setting.".into()) }
 }
 
 fn autostart() -> bool {
     cfg!(windows)
-        && std::process::Command::new("reg").args(["query", RUN_KEY, "/v", "Crosswind Player"]).output().is_ok_and(|o| o.status.success())
+        && std::process::Command::new("reg").args(["query", RUN_KEY, "/v", "Kestrel Player"]).output().is_ok_and(|o| o.status.success())
 }
 
 #[tauri::command]
@@ -903,7 +905,7 @@ fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     {
         let windowed = std::env::var("CROSSWIND_WINDOWED").is_ok();
         let window = tauri::WebviewWindowBuilder::new(app, "main", url)
-            .title("Crosswind Player")
+            .title("Kestrel Player")
             .inner_size(1280.0, 720.0)
             .fullscreen(!windowed)
             .decorations(windowed)
@@ -1004,5 +1006,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Crosswind player");
+        .expect("error while running Kestrel player");
 }

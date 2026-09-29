@@ -53,14 +53,17 @@ function Screen({ p, now, selected, onSelect }: { p: Player; now: number; select
           {p.online && <Shot p={p} now={now} />}
         </div>
       </div>
-      <div className="caption">
-        <span className="host">{nameOf(p)}</span>
-        <span className={`state ${s.tone}`}>
-          <i className="dot" />
-          {s.label}
-        </span>
+      <div className="card-body">
+        <div className="caption">
+          <span className="host-id mono">{p.host}</span>
+          <span className={`state ${s.tone}`}>
+            <i className="dot" />
+            {s.label}
+          </span>
+        </div>
+        <span className="host">{p.label || p.location || p.host}</span>
+        <span className="caption-sub">{[deviceKind(p), p.label && p.location].filter(Boolean).join(", ") || "\u00a0"}</span>
       </div>
-      <div className="caption-sub">{[deviceKind(p), p.label && p.host, p.location].filter(Boolean).join(", ")}</div>
     </button>
   );
 }
@@ -178,7 +181,7 @@ function ScheduleEditor({ p, hub, say, refresh }: { p: Player; hub: HubState; sa
       {problem && <p className="error">{problem}</p>}
       <div className="row-actions start">
         <button className="btn" disabled={slots.length >= 24} onClick={() => setSlots([...slots, { days: [0, 1, 2, 3, 4, 5, 6], start: "06:00", end: "11:00", content: "" }])}>Add time slot</button>
-        <button className="btn" disabled={!dirty || !!problem} onClick={save}>Save schedule</button>
+        <button className="btn primary" disabled={!dirty || !!problem} onClick={save}>Save schedule</button>
       </div>
       </div>
     </Fold>
@@ -270,7 +273,7 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
     <aside className={`detail ${open ? "open" : ""}`} aria-label={`${nameOf(p)} details`}>
       <SheetClose onClose={onClose} />
       {editing ? (
-        <div className="group">
+        <form className="group" onSubmit={(e) => { e.preventDefault(); save({ label, location, group }, "Screen details saved."); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEditing(false); } }}>
           <label className="field">
             <span>Name</span>
             <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={p.host} maxLength={80} autoFocus />
@@ -281,17 +284,18 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
             <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Above the host stand" maxLength={80} />
           </label>
           <div className="row-actions">
-            <button className="btn" onClick={() => setEditing(false)}>Cancel</button>
-            <button className="btn primary" onClick={() => save({ label, location, group }, "Screen details saved.")}>Save</button>
+            <button type="button" className="btn" onClick={() => setEditing(false)}>Cancel</button>
+            <button className="btn primary">Save</button>
           </div>
-        </div>
+        </form>
       ) : (
         <div className="detail-head">
+          <span className="mono meta">{p.host}</span>
           <div className="detail-title">
             <h2>{nameOf(p)}</h2>
             <button className="link" onClick={() => { setLabel(p.label ?? ""); setLocation(p.location ?? ""); setGroup(p.group ?? ""); setEditing(true); }}>Edit</button>
           </div>
-          {(p.label || p.location || p.group) && <p className="copy-sm muted">{[p.label && p.host, p.group, p.location].filter(Boolean).join(", ")}</p>}
+          {(p.location || p.group) && <p className="copy-sm muted">{[p.group, p.location].filter(Boolean).join(", ")}</p>}
           <span className={`state ${s.tone}`}>
             <i className="dot" />
             {s.label}
@@ -320,7 +324,7 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
         <dt>Up for</dt>
         <dd>{p.online ? span(p.uptime) : "Offline"}</dd>
         <dt>Address</dt>
-        <dd className="num">{p.ip ?? "Unknown"}</dd>
+        <dd className="mono">{p.ip ?? "Unknown"}</dd>
         <dt>Device</dt>
         <dd>{device(p)}</dd>
       </dl>
@@ -365,7 +369,7 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
           <input type="number" min={2} max={3600} step={1} value={draft.interval} onChange={(e) => setDraft({ ...draft, interval: Number(e.target.value) })} />
         </label>
         {!intervalOk && <p className="error">Use a whole number from 2 to 3600.</p>}
-        <button className="btn" disabled={!dirty || !intervalOk} onClick={() => save({ settings: draft }, `Display settings saved. ${nameOf(p)} updates at its next check-in.`)}>
+        <button className="btn primary" disabled={!dirty || !intervalOk} onClick={() => save({ settings: draft }, `Display settings saved. ${nameOf(p)} updates at its next check-in.`)}>
           Save display settings
         </button>
       </div>
@@ -532,7 +536,7 @@ export function Screens({ hub, refresh, say, onLibrary }: { hub: HubState; refre
               {label} <span className="num">{n}</span>
             </button>
           ))}
-          <input ref={search} className="search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search screens" aria-label="Search screens" />
+          <input ref={search} className="search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && query && (e.stopPropagation(), setQuery(""))} placeholder="Search screens" aria-label="Search screens" title="Press / to search" />
         </div>
         <div className="bar-actions">
           <button className="btn" onClick={() => setAdding(true)}>Add screen</button>

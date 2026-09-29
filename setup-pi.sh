@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-step Crosswind player setup on a Raspberry Pi 5 (64-bit Raspberry Pi OS with desktop).
+# One-step Kestrel player setup on a Raspberry Pi 5 (64-bit Raspberry Pi OS with desktop).
 # Run as the desktop user, not with sudo. It asks for your password when it needs it.
 #   ./setup-pi.sh                                   then press O on the screen to connect it to the hub
 #   ./setup-pi.sh https://hub:8443 PLAYER_TOKEN [ca.pem]

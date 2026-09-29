@@ -1,11 +1,10 @@
-<p align="center"><img width="1536" height="1024" alt="image" src="https://github.com/user-attachments/assets/cfa5e5c7-49fe-4a89-9b42-8b2ed85ffd57" />
+<p align="center"><img width="1536" height="1024" alt="Kestrel" src="https://github.com/user-attachments/assets/cfa5e5c7-49fe-4a89-9b42-8b2ed85ffd57"></p>
 
-
-<h1 align="center">Crosswind</h1>
+<h1 align="center">Kestrel</h1>
 
 <p align="center">Digital signage for menu and info screens. One admin app, one always-on hub, and a small player on every TV.</p>
 
-![The Crosswind admin app showing screens grouped by venue, with live screenshots](docs/images/screens.jpg)
+![The Kestrel admin app showing screens grouped by venue, with live screenshots](docs/images/screens.jpg)
 
 ## Download
 
@@ -13,12 +12,12 @@ Get the latest version from [Releases](../../releases/latest).
 
 | File | What it's for |
 | --- | --- |
-| `Crosswind-Admin-<version>-x64-setup.exe` | The admin app for Windows. It also sets up the hub. |
-| `Crosswind-Player-<version>-x64-setup.exe` | The player for Windows screens. |
-| `Crosswind-Player-<version>.apk` | The player for Fire TV, Android TV, and Android boxes. |
-| `Crosswind-Raspberry-Pi-<version>.zip` | The Raspberry Pi 5 setup kit. |
-| `Crosswind-User-Guide-<version>.pdf` | The full user guide. |
-| `Crosswind-Quick-Setup-<version>.zip` | One-page setup cards: the hub, Windows, Raspberry Pi, Fire TV and Android TV, and smart TVs. |
+| `Kestrel-Admin-<version>-x64-setup.exe` | The admin app for Windows. It also sets up the hub. |
+| `Kestrel-Player-<version>-x64-setup.exe` | The player for Windows screens. |
+| `Kestrel-Player-<version>.apk` | The player for Fire TV, Android TV, and Android boxes. |
+| `Kestrel-Raspberry-Pi-<version>.zip` | The Raspberry Pi 5 setup kit. |
+| `Kestrel-User-Guide-<version>.pdf` | The full user guide. |
+| `Kestrel-Quick-Setup-<version>.zip` | One-page setup cards: the hub, Windows, Raspberry Pi, Fire TV and Android TV, and smart TVs. |
 
 ## What it does
 
@@ -39,7 +38,7 @@ Get the latest version from [Releases](../../releases/latest).
 ## How it works
 
 ```text
-Crosswind Admin  ──manages──▶  Hub (always-on PC or server)  ◀──checks in every 30s──  Players
+Kestrel Admin  ──manages──▶  Hub (always-on PC or server)  ◀──checks in every 30s──  Players
                                library, screens, settings,                            Windows, Pi, Fire TV,
                                snapshots, screenshots                                 Android TV, web browser
 ```
@@ -49,7 +48,7 @@ Crosswind Admin  ──manages──▶  Hub (always-on PC or server)  ◀──
 
 ## Get started
 
-1. Install Crosswind Admin on an always-on Windows PC and choose **Set up this PC as the hub**.
+1. Install Kestrel Admin on an always-on Windows PC and choose **Set up this PC as the hub**.
 2. Set up each screen with its quick setup card.
 3. Add content under **Library**, then push it to screens under **Screens**.
 
@@ -71,7 +70,7 @@ cd admin && npx tauri dev
 
 Test (build the admin app first with `cargo build` in `admin/src-tauri`, since both suites start its hub):
 ```bash
-python test_crosswind.py
+python test_kestrel.py
 ```
 ```bash
 cd player-app && cargo test
@@ -93,11 +92,11 @@ To run the hub on a Linux server, build the admin app there and run `crosswind-a
 
 | Path | What it is |
 | --- | --- |
-| `admin/` | Crosswind Admin. The React UI is in `src/`, and the desktop app and hub are in `src-tauri/src/`. |
-| `player-app/` | Crosswind Player. `src/lib.rs` handles check-ins, content, schedules, and screenshots. `src/stage.html` handles layout and the options panel, and the hub also serves it as the web player. `android/` holds the Android TV pieces. |
+| `admin/` | Kestrel Admin. The React UI is in `src/`, and the desktop app and hub are in `src-tauri/src/`. |
+| `player-app/` | Kestrel Player. `src/lib.rs` handles check-ins, content, schedules, and screenshots. `src/stage.html` handles layout and the options panel, and the hub also serves it as the web player. `android/` holds the Android TV pieces. |
 | `player/` | The Raspberry Pi installer. |
 | `setup-pi.sh` | Builds and installs the player on a Raspberry Pi in one step. |
 | `docs/` | The user guide, the quick setup cards, the release README, and images. |
-| `test_crosswind.py` | The hub test suite. |
+| `test_kestrel.py` | The hub test suite. |
 
 See [CHANGELOG.md](CHANGELOG.md) for what's in each release.

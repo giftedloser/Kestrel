@@ -1,5 +1,5 @@
-"""Crosswind self-check: the hub built into the admin app and a minimal screen, talking over HTTP on this machine.
-  python test_crosswind.py [path/to/crosswind-admin]
+"""Kestrel self-check: the hub built into the admin app and a minimal screen, talking over HTTP on this machine.
+  python test_kestrel.py [path/to/crosswind-admin]
 Defaults to the debug build in admin/src-tauri/target.
 """
 import base64, io, json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
@@ -244,7 +244,7 @@ try:
 
     # browser admin: the page, sign-in, session cookie, and cross-site protection
     page = raw("/admin/").read().decode()
-    assert "Crosswind" in page and "./assets/" in page
+    assert "Kestrel" in page and "./assets/" in page
     asset = page.split('src="./', 1)[1].split('"', 1)[0]
     assert raw("/admin/" + asset).status == 200
     jar = http.cookiejar.CookieJar()
@@ -288,7 +288,7 @@ try:
     codes = [status_of(wrong) for _ in range(10)]  # earlier wrong-password checks count too
     assert set(codes) <= {401, 429} and codes[-1] == 429, codes
     assert status_of(lambda: raw("/api/state", headers={"Authorization": "Basic " + base64.b64encode(b"a:pw").decode()})) == 429
-    print("crosswind: all checks passed")
+    print("kestrel: all checks passed")
 finally:
     hub.kill()
     hub.wait()

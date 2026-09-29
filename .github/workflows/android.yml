@@ -1,6 +1,6 @@
 name: Android player
 
-# Builds Crosswind Player for Android TV, Fire TV, and Android boxes (arm64 and 32-bit arm).
+# Builds Kestrel Player for Android TV, Fire TV, and Android boxes (arm64 and 32-bit arm).
 on:
   push:
     paths:
