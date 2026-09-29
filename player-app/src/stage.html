@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Crosswind</title>
+<title>Kestrel</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   body { font: 16px/1.5 system-ui, "Segoe UI", sans-serif; color: #eef1f5; -webkit-font-smoothing: antialiased; }
@@ -159,7 +159,7 @@ async function webCall(cmd, args) {
   if (cmd === 'check_now') return pollHub();
   throw 'Not available in the web player.';
 }
-const call = (cmd, args) => T ? T.invoke(cmd, args) : M.web ? webCall(cmd, args) : Promise.reject('Not running in the Crosswind player.');
+const call = (cmd, args) => T ? T.invoke(cmd, args) : M.web ? webCall(cmd, args) : Promise.reject('Not running in the Kestrel player.');
 async function pollHub() {
   try {
     const r = await fetch(M.poll, { cache: 'no-store' });
@@ -204,8 +204,8 @@ function waiting() {
   const steps = M.setup
     ? `<p>This screen isn't connected to a hub yet</p>
       <ol class="steps"><li>Press <kbd>O</kbd> or the remote's <kbd>Menu</kbd> button</li><li>Open <b>Hub</b> and enter the hub address and player token</li><li>Choose <b>Save and connect</b></li></ol>`
-    : `<p>Connected. Waiting for content from Crosswind</p>
-      <ol class="steps"><li>In Crosswind Admin, select <b>${esc(M.host)}</b></li><li>Choose its main content and push</li></ol>
+    : `<p>Connected. Waiting for content from Kestrel</p>
+      <ol class="steps"><li>In Kestrel Admin, select <b>${esc(M.host)}</b></li><li>Choose its main content and push</li></ol>
       <p class="hint">Press <kbd>O</kbd>, right-click, or press the remote's <kbd>Menu</kbd> button for screen options. <kbd>Q</kbd> quits.</p>`;
   stage.innerHTML = `<div class="wait"><div><h1>${esc(M.host)}</h1>${steps}</div></div>`;
 }

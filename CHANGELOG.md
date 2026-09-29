@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+Crosswind is now **Kestrel**.
+
+- The apps, installers, screens, guide, and setup cards all carry the new name.
+- Existing hubs, screens, content, and settings keep working. On the hub PC, install Kestrel Admin and use **Update hub** on the same data folder: it replaces the old Crosswind Hub task with Kestrel Hub. Then install Kestrel Player on each screen and uninstall the old Crosswind apps.
+
 ## 1.0.1
 
 Built for bigger installs. In a test with 50 screens each downloading 150 MB at once, the hub peaked at 22 MB of memory (7.5 GB in 1.0.0) with no failed downloads.

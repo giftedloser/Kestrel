@@ -1,5 +1,5 @@
 #!/bin/bash
-# Crosswind player setup for Raspberry Pi OS (desktop, labwc). Build the player first with
+# Kestrel player setup for Raspberry Pi OS (desktop, labwc). Build the player first with
 # ../player-app/build-pi.sh, then run from the desktop user:
 #   sudo ./install-player.sh [https://crosswind.example.local:8443 PLAYER_TOKEN [ca.pem]]
 # The hub address and token are optional: press O on the screen to connect it.
@@ -20,7 +20,7 @@ install -d -o "$user" -g "$user" "$home" "$home/releases"
 install -m 755 -o "$user" -g "$user" "$app_bin" "$home/"
 cat > "$home/kiosk.sh" <<EOF
 #!/bin/bash
-# Keeps the Crosswind player on screen; relaunches it if it ever exits.
+# Keeps the Kestrel player on screen; relaunches it if it ever exits.
 while true; do $home/crosswind-player; sleep 2; done
 EOF
 chown "$user:$user" "$home/kiosk.sh"; chmod 755 "$home/kiosk.sh"
@@ -55,7 +55,7 @@ install -d /etc/systemd/system.conf.d
 printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/crosswind-watchdog.conf
 cat > /etc/systemd/system/crosswind-reboot.service <<EOF
 [Unit]
-Description=Crosswind nightly reboot
+Description=Kestrel nightly reboot
 
 [Service]
 Type=oneshot
@@ -63,7 +63,7 @@ ExecStart=/bin/systemctl reboot
 EOF
 cat > /etc/systemd/system/crosswind-reboot.timer <<EOF
 [Unit]
-Description=Crosswind nightly reboot at 4am
+Description=Kestrel nightly reboot at 4am
 
 [Timer]
 OnCalendar=*-*-* 04:00:00

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Crosswind player app on a Raspberry Pi (64-bit Raspberry Pi OS). Run as the desktop user, not root.
+# Builds the Kestrel player app on a Raspberry Pi (64-bit Raspberry Pi OS). Run as the desktop user, not root.
 # Takes about 20 minutes on a Pi 5 the first time. Build once, then copy target/release/crosswind-player to the other Pis.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
