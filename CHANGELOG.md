@@ -2,10 +2,10 @@
 
 ## 1.1.0
 
-Crosswind is now **Kestrel**.
+A new name, **Kestrel**, and a new look.
 
-- The apps, installers, screens, guide, and setup cards all carry the new name.
-- Existing hubs, screens, content, and settings keep working. On the hub PC, install Kestrel Admin and use **Update hub** on the same data folder: it replaces the old Crosswind Hub task with Kestrel Hub. Then install Kestrel Player on each screen and uninstall the old Crosswind apps.
+- The apps, installers, screens, guide, and setup cards all carry the new name and brand.
+- A flat, compact design across the admin app and the screens, in light and dark.
 
 ## 1.0.1
 

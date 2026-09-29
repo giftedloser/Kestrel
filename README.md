@@ -86,7 +86,7 @@ cd player-app && npm install && npx tauri build
 
 The installers land in each app's `target/release/bundle/nsis/`. The Android player builds in GitHub Actions (`.github/workflows/android.yml`), and the Raspberry Pi player builds on the Pi with `./setup-pi.sh`.
 
-To run the hub on a Linux server, build the admin app there and run `crosswind-admin --hub <data folder>`, with `CROSSWIND_PASSWORD`, `CROSSWIND_TOKEN`, and optionally `CROSSWIND_PORT` set.
+To run the hub on a Linux server, build the admin app there and run `kestrel-admin --hub <data folder>`, with `KESTREL_PASSWORD`, `KESTREL_TOKEN`, and optionally `KESTREL_PORT` set.
 
 ## Project layout
 

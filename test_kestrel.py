@@ -1,15 +1,15 @@
 """Kestrel self-check: the hub built into the admin app and a minimal screen, talking over HTTP on this machine.
-  python test_kestrel.py [path/to/crosswind-admin]
+  python test_kestrel.py [path/to/kestrel-admin]
 Defaults to the debug build in admin/src-tauri/target.
 """
 import base64, io, json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
 from pathlib import Path
 
 root = Path(__file__).parent
-tmp = Path(tempfile.mkdtemp(prefix="crosswind-test-"))
+tmp = Path(tempfile.mkdtemp(prefix="kestrel-test-"))
 DATA = tmp / "server"
 CONTENT = DATA / "content"
-EXE = str(Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else str(root / "admin/src-tauri/target/debug" / ("crosswind-admin.exe" if os.name == "nt" else "crosswind-admin"))
+EXE = str(Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else str(root / "admin/src-tauri/target/debug" / ("kestrel-admin.exe" if os.name == "nt" else "kestrel-admin"))
 
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
@@ -19,7 +19,7 @@ base = f"http://127.0.0.1:{port}"
 
 def start_hub():
     cmd = [EXE, "--hub", str(DATA)]
-    env = dict(os.environ, CROSSWIND_DATA=str(DATA), CROSSWIND_PASSWORD="pw", CROSSWIND_TOKEN="tok", CROSSWIND_PORT=str(port))
+    env = dict(os.environ, KESTREL_DATA=str(DATA), KESTREL_PASSWORD="pw", KESTREL_TOKEN="tok", KESTREL_PORT=str(port))
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         try:
@@ -38,7 +38,7 @@ def call(path, body=None, password="pw", token=None):
     if password:
         headers["Authorization"] = "Basic " + base64.b64encode(f"admin:{password}".encode()).decode()
     if token:
-        headers["X-Crosswind-Token"] = token
+        headers["X-Kestrel-Token"] = token
     req = urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None, headers)
     try:
         with urllib.request.urlopen(req) as r:
@@ -65,7 +65,7 @@ RELEASE = re.compile(r"^[A-Za-z0-9._-]+-[0-9a-f]{12}$")
 
 def player_get(path, body=None):
     req = urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None,
-                                 {"X-Crosswind-Token": "tok", "Content-Type": "application/json"})
+                                 {"X-Kestrel-Token": "tok", "Content-Type": "application/json"})
     return urllib.request.urlopen(req, timeout=20)
 
 
@@ -179,7 +179,7 @@ try:
     JPG = bytes([0xFF, 0xD8])
     assert call("/api/screenshot", {"host": "grill-menu-1"})[0] == 200
     assert call("/api/checkin", {"host": "grill-menu-1"}, password=None, token="tok")[1]["shot"] == 1
-    up = lambda data, token="tok", host="grill-menu-1": urllib.request.urlopen(urllib.request.Request(f"{base}/api/shot?host={host}", data, {"X-Crosswind-Token": token, "Content-Type": "image/jpeg"})).status
+    up = lambda data, token="tok", host="grill-menu-1": urllib.request.urlopen(urllib.request.Request(f"{base}/api/shot?host={host}", data, {"X-Kestrel-Token": token, "Content-Type": "image/jpeg"})).status
     assert up(JPG + b"jpegdata") == 200
     for bad in (lambda: up(b"notajpeg"), lambda: up(JPG + b"x", token="wrong"), lambda: up(JPG + b"x", host="ghost")):
         try:
@@ -250,15 +250,15 @@ try:
     jar = http.cookiejar.CookieJar()
     browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     send = lambda path, body=None, csrf=True: browser.open(urllib.request.Request(base + path, json.dumps(body).encode() if body is not None else None,
-                                                                                     {"Content-Type": "application/json", **({"X-Crosswind": "1"} if csrf else {})}))
+                                                                                     {"Content-Type": "application/json", **({"X-Kestrel": "1"} if csrf else {})}))
     try:
         send("/api/login", {"password": "nope"})
         raise AssertionError("wrong password accepted")
     except urllib.error.HTTPError as e:
         assert e.code == 401 and "WWW-Authenticate" not in e.headers
-    assert send("/api/login", {"password": "pw"}).status == 200 and any(c.name == "cw_session" for c in jar)
+    assert send("/api/login", {"password": "pw"}).status == 200 and any(c.name == "kestrel_session" for c in jar)
     assert send("/api/state").status == 200
-    assert status_of(lambda: send("/api/reload", {"host": "grill-menu-1"}, csrf=False)) == 401, "changes need the X-Crosswind header"
+    assert status_of(lambda: send("/api/reload", {"host": "grill-menu-1"}, csrf=False)) == 401, "changes need the X-Kestrel header"
     assert send("/api/reload", {"host": "grill-menu-1"}).status == 200
     assert send("/api/logout", {}).status == 200
     assert status_of(lambda: send("/api/state")) == 401

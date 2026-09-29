@@ -97,7 +97,7 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
         (port, cert)
     };
     if !cfg!(windows) {
-        return Err("On Linux, run crosswind-admin --hub <data folder> as a service instead.".into());
+        return Err("On Linux, run kestrel-admin --hub <data folder> as a service instead.".into());
     }
     if !data.is_absolute() {
         return Err("Choose a full folder path, like D:\\Kestrel.".into());
@@ -121,11 +121,8 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let hub_exe = data.join("kestrel-hub.exe");
-    // Hubs set up before the rename run as the "Crosswind Hub" task: stop and remove it, and its firewall rule.
     let script = format!(
         "try {{ schtasks /End /TN 'Kestrel Hub' *> $null }} catch {{}}\n\
-         try {{ schtasks /End /TN 'Crosswind Hub' *> $null; schtasks /Delete /TN 'Crosswind Hub' /F *> $null }} catch {{}}\n\
-         Get-NetFirewallRule -DisplayName 'Crosswind Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n\
          $ErrorActionPreference = 'Stop'\n\
          Start-Sleep -Seconds 1\n\
          Copy-Item -LiteralPath '{exe}' -Destination '{hub}' -Force\n\

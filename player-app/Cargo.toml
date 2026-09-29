@@ -1,18 +1,18 @@
 [package]
-name = "crosswind-player"
+name = "kestrel-player"
 version = "1.1.0"
 description = "Kestrel player"
 authors = ["Kestrel"]
 edition = "2021"
 
 [lib]
-name = "crosswind_player"
+name = "kestrel_player"
 path = "src/lib.rs"
 # cdylib and staticlib are what the Android build loads.
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "crosswind-player"
+name = "kestrel-player"
 path = "src/main.rs"
 
 [build-dependencies]

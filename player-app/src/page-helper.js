@@ -2,7 +2,7 @@
 // player's own keys go to the player: O, Menu, F1, and right-click open its options, and Q quits.
 (() => {
   const mine = new Set(['o', 'O', 'q', 'Q', 'ContextMenu', 'F1']);
-  const tell = (key) => parent.postMessage({ crosswind: 'key', key }, '*');
+  const tell = (key) => parent.postMessage({ kestrel: 'key', key }, '*');
   addEventListener('keydown', (e) => {
     if (!mine.has(e.key) || e.ctrlKey || e.altKey || e.metaKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
     e.preventDefault();
@@ -25,7 +25,7 @@
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
       const method = (init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
       if (init.signal?.aborted || method !== 'GET' || url.origin === location.origin || !/^https?:$/.test(url.protocol)) throw err;
-      return direct('/__crosswind/relay?url=' + encodeURIComponent(url.href), { signal: init.signal });
+      return direct('/__kestrel/relay?url=' + encodeURIComponent(url.href), { signal: init.signal });
     }
   };
 })();

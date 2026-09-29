@@ -1,4 +1,4 @@
-package com.crosswind.player
+package com.kestrel.player
 
 import android.os.Bundle
 import android.view.WindowManager

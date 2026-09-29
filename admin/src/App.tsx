@@ -42,10 +42,6 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   useEffect(() => {
     existingHub(data).then(setExisting, () => setExisting(null));
   }, [data]);
-  // Hubs set up before the rename live in C:\Crosswind. Start there if one does, so Update hub finds it.
-  useEffect(() => {
-    existingHub("C:\\Crosswind").then((port) => port && setData("C:\\Crosswind"), () => {});
-  }, []);
 
   // A hub is already set up in this folder: install this version and keep its password, token, and screens.
   async function update() {
@@ -259,15 +255,15 @@ function applyTheme(t: Theme) {
   if (t === "system") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = t;
   try {
-    localStorage.setItem("cw-theme", t);
+    localStorage.setItem("kestrel-theme", t);
   } catch {
     /* private window: this session only */
   }
 }
-applyTheme((saved("cw-theme") as Theme) || "system");
+applyTheme((saved("kestrel-theme") as Theme) || "system");
 
 function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => void; onSignOut: () => void }) {
-  const [theme, setTheme] = useState<Theme>((saved("cw-theme") as Theme) || "system");
+  const [theme, setTheme] = useState<Theme>((saved("kestrel-theme") as Theme) || "system");
   return (
     <Modal title="Settings" onClose={onClose}>
       <div className="modal-body">

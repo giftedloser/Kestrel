@@ -1,6 +1,6 @@
 //! End-to-end check: the real Python hub and the real player sync code, over HTTP on this machine.
 //! Run: cargo test
-use crosswind_player::{check_in_once, current, serve, Config};
+use kestrel_player::{check_in_once, current, serve, Config};
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -28,12 +28,12 @@ fn page(home: &Path) -> String {
 }
 
 fn stage(home: &Path) -> String {
-    String::from_utf8(serve(home, "grill-menu-1", "/__crosswind").2).unwrap()
+    String::from_utf8(serve(home, "grill-menu-1", "/__kestrel").2).unwrap()
 }
 
 #[test]
 fn push_update_rollback_reload() {
-    let tmp = std::env::temp_dir().join(format!("crosswind-player-test-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("kestrel-player-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let content = tmp.join("hub/content/harbor-grill/lunch");
     std::fs::create_dir_all(&content).unwrap();
@@ -41,18 +41,18 @@ fn push_update_rollback_reload() {
     std::fs::write(content.join("logo file.svg"), "<svg/>").unwrap();
 
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    // The hub built into the admin app: CROSSWIND_HUB_EXE, or the admin's debug build.
-    let exe = std::env::var("CROSSWIND_HUB_EXE").map(std::path::PathBuf::from).unwrap_or_else(|_| {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../admin/src-tauri/target/debug").join(if cfg!(windows) { "crosswind-admin.exe" } else { "crosswind-admin" })
+    // The hub built into the admin app: KESTREL_HUB_EXE, or the admin's debug build.
+    let exe = std::env::var("KESTREL_HUB_EXE").map(std::path::PathBuf::from).unwrap_or_else(|_| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../admin/src-tauri/target/debug").join(if cfg!(windows) { "kestrel-admin.exe" } else { "kestrel-admin" })
     });
     let mut cmd = Command::new(&exe);
     cmd.arg("--hub").arg(tmp.join("hub"));
     let _hub = Hub(
         cmd
-            .env("CROSSWIND_DATA", tmp.join("hub"))
-            .env("CROSSWIND_PASSWORD", "pw")
-            .env("CROSSWIND_TOKEN", "tok")
-            .env("CROSSWIND_PORT", port.to_string())
+            .env("KESTREL_DATA", tmp.join("hub"))
+            .env("KESTREL_PASSWORD", "pw")
+            .env("KESTREL_TOKEN", "tok")
+            .env("KESTREL_PORT", port.to_string())
             .spawn()
             .expect("build the admin app first: cargo build in admin/src-tauri"),
     );
@@ -64,11 +64,11 @@ fn push_update_rollback_reload() {
     }
 
     let home = tmp.join("player");
-    std::env::set_var("CROSSWIND_ENV_FILE", tmp.join("none.env"));
-    std::env::set_var("CROSSWIND_SERVER", format!("http://127.0.0.1:{port}"));
-    std::env::set_var("CROSSWIND_TOKEN", "tok");
-    std::env::set_var("CROSSWIND_HOME", &home);
-    std::env::set_var("CROSSWIND_HOST", "grill-menu-1");
+    std::env::set_var("KESTREL_ENV_FILE", tmp.join("none.env"));
+    std::env::set_var("KESTREL_SERVER", format!("http://127.0.0.1:{port}"));
+    std::env::set_var("KESTREL_TOKEN", "tok");
+    std::env::set_var("KESTREL_HOME", &home);
+    std::env::set_var("KESTREL_HOST", "grill-menu-1");
     let cfg = Config::load(&home).unwrap();
 
     assert!(!check_in_once(&cfg).unwrap().reload, "nothing assigned yet");
@@ -151,7 +151,7 @@ fn push_update_rollback_reload() {
 
 #[test]
 fn schedule_picks_the_right_slot() {
-    use crosswind_player::pick;
+    use kestrel_player::pick;
     let r = |n: &str| format!("{n}-aaaaaaaaaaaa");
     let schedule = serde_json::json!([
         {"days": [0, 1, 2, 3, 4], "start": "06:00", "end": "11:00", "release": r("breakfast")},
