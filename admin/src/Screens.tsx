@@ -53,14 +53,17 @@ function Screen({ p, now, selected, onSelect }: { p: Player; now: number; select
           {p.online && <Shot p={p} now={now} />}
         </div>
       </div>
-      <div className="caption">
-        <span className="host">{nameOf(p)}</span>
-        <span className={`state ${s.tone}`}>
-          <i className="dot" />
-          {s.label}
-        </span>
+      <div className="card-body">
+        <div className="caption">
+          <span className="host-id mono">{p.host}</span>
+          <span className={`state ${s.tone}`}>
+            <i className="dot" />
+            {s.label}
+          </span>
+        </div>
+        <span className="host">{p.label || p.location || p.host}</span>
+        <span className="caption-sub">{[deviceKind(p), p.label && p.location].filter(Boolean).join(", ") || "\u00a0"}</span>
       </div>
-      <div className="caption-sub">{[deviceKind(p), p.label && p.host, p.location].filter(Boolean).join(", ")}</div>
     </button>
   );
 }
@@ -287,11 +290,12 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
         </div>
       ) : (
         <div className="detail-head">
+          <span className="mono meta">{p.host}</span>
           <div className="detail-title">
             <h2>{nameOf(p)}</h2>
             <button className="link" onClick={() => { setLabel(p.label ?? ""); setLocation(p.location ?? ""); setGroup(p.group ?? ""); setEditing(true); }}>Edit</button>
           </div>
-          {(p.label || p.location || p.group) && <p className="copy-sm muted">{[p.label && p.host, p.group, p.location].filter(Boolean).join(", ")}</p>}
+          {(p.location || p.group) && <p className="copy-sm muted">{[p.group, p.location].filter(Boolean).join(", ")}</p>}
           <span className={`state ${s.tone}`}>
             <i className="dot" />
             {s.label}
@@ -320,7 +324,7 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
         <dt>Up for</dt>
         <dd>{p.online ? span(p.uptime) : "Offline"}</dd>
         <dt>Address</dt>
-        <dd className="num">{p.ip ?? "Unknown"}</dd>
+        <dd className="mono">{p.ip ?? "Unknown"}</dd>
         <dt>Device</dt>
         <dd>{device(p)}</dd>
       </dl>
