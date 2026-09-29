@@ -1,7 +1,7 @@
 #!/bin/bash
 # Kestrel player setup for Raspberry Pi OS (desktop, labwc). Build the player first with
 # ../player-app/build-pi.sh, then run from the desktop user:
-#   sudo ./install-player.sh [https://crosswind.example.local:8443 PLAYER_TOKEN [ca.pem]]
+#   sudo ./install-player.sh [https://kestrel.example.local:8443 PLAYER_TOKEN [ca.pem]]
 # The hub address and token are optional: press O on the screen to connect it.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
@@ -10,9 +10,9 @@ token=${2:-}
 ca=${3:-}
 user=${SUDO_USER:?run with sudo from the desktop user, not as root}
 uhome=$(getent passwd "$user" | cut -d: -f6)
-home=/opt/crosswind
+home=/opt/kestrel
 here=$(dirname "$(readlink -f "$0")")
-app_bin="$here/../player-app/target/release/crosswind-player"
+app_bin="$here/../player-app/target/release/kestrel-player"
 [ -x "$app_bin" ] || { echo "Build the player first: ../player-app/build-pi.sh"; exit 1; }
 
 # App files, owned by the desktop user so the player can write releases.
@@ -21,21 +21,21 @@ install -m 755 -o "$user" -g "$user" "$app_bin" "$home/"
 cat > "$home/kiosk.sh" <<EOF
 #!/bin/bash
 # Keeps the Kestrel player on screen; relaunches it if it ever exits.
-while true; do $home/crosswind-player; sleep 2; done
+while true; do $home/kestrel-player; sleep 2; done
 EOF
 chown "$user:$user" "$home/kiosk.sh"; chmod 755 "$home/kiosk.sh"
 
 # Player config. Only the desktop user can read it.
-install -d -m 755 /etc/crosswind
-: > /etc/crosswind/agent.env
-[ -z "$server" ] || echo "CROSSWIND_SERVER=$server" >> /etc/crosswind/agent.env
-[ -z "$token" ] || echo "CROSSWIND_TOKEN=$token" >> /etc/crosswind/agent.env
+install -d -m 755 /etc/kestrel
+: > /etc/kestrel/agent.env
+[ -z "$server" ] || echo "KESTREL_SERVER=$server" >> /etc/kestrel/agent.env
+[ -z "$token" ] || echo "KESTREL_TOKEN=$token" >> /etc/kestrel/agent.env
 if [ -n "$ca" ]; then
-  install -m 644 "$ca" /etc/crosswind/ca.pem
-  echo "CROSSWIND_CA=/etc/crosswind/ca.pem" >> /etc/crosswind/agent.env
+  install -m 644 "$ca" /etc/kestrel/ca.pem
+  echo "KESTREL_CA=/etc/kestrel/ca.pem" >> /etc/kestrel/agent.env
 fi
-chmod 600 /etc/crosswind/agent.env
-chown "$user" /etc/crosswind/agent.env
+chmod 600 /etc/kestrel/agent.env
+chown "$user" /etc/kestrel/agent.env
 
 # Kiosk starts with the desktop session.
 auto="$uhome/.config/labwc/autostart"
@@ -52,8 +52,8 @@ fi
 
 # Hardware watchdog reboots the Pi if the OS hangs. Nightly reboot at 4am clears anything slower.
 install -d /etc/systemd/system.conf.d
-printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/crosswind-watchdog.conf
-cat > /etc/systemd/system/crosswind-reboot.service <<EOF
+printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/kestrel-watchdog.conf
+cat > /etc/systemd/system/kestrel-reboot.service <<EOF
 [Unit]
 Description=Kestrel nightly reboot
 
@@ -61,7 +61,7 @@ Description=Kestrel nightly reboot
 Type=oneshot
 ExecStart=/bin/systemctl reboot
 EOF
-cat > /etc/systemd/system/crosswind-reboot.timer <<EOF
+cat > /etc/systemd/system/kestrel-reboot.timer <<EOF
 [Unit]
 Description=Kestrel nightly reboot at 4am
 
@@ -73,7 +73,7 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now crosswind-reboot.timer
+systemctl enable --now kestrel-reboot.timer
 # Pis set up with the old Python player: turn it off.
-systemctl disable --now crosswind-agent.service 2>/dev/null || true
+systemctl disable --now kestrel-agent.service 2>/dev/null || true
 echo "Installed. Reboot now; the screen shows '$(hostname)' until you connect it and push content."

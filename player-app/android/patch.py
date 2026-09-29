@@ -17,7 +17,7 @@ app = here.parent / "gen" / "android" / "app" / "src" / "main"
 if not app.is_dir():
     raise SystemExit("Run `tauri android init` first; gen/android is missing.")
 
-activity = next(app.rglob("MainActivity.kt"))  # java/com/crosswind/player/MainActivity.kt
+activity = next(app.rglob("MainActivity.kt"))  # java/com/kestrel/player/MainActivity.kt
 shutil.copy(here / "MainActivity.kt", activity)
 shutil.copy(here / "BootReceiver.kt", activity.with_name("BootReceiver.kt"))
 (app / "res" / "drawable").mkdir(parents=True, exist_ok=True)

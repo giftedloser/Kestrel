@@ -21,22 +21,22 @@ Screens download everything they show and keep playing through network or hub ou
 
 ## Linux hub (optional)
 
-Most setups run the hub on Windows. To run it on a Linux server instead, build Kestrel Admin there from the source (see the repository README), copy `crosswind-admin` to `/opt/crosswind/`, and put the settings below in `/etc/crosswind/hub.env` (chmod 600).
+Most setups run the hub on Windows. To run it on a Linux server instead, build Kestrel Admin there from the source (see the repository README), copy `kestrel-admin` to `/opt/kestrel/`, and put the settings below in `/etc/kestrel/hub.env` (chmod 600).
 ```text
-CROSSWIND_PASSWORD=choose-an-admin-password
-CROSSWIND_TOKEN=choose-a-long-player-token
-CROSSWIND_PORT=8443
+KESTREL_PASSWORD=choose-an-admin-password
+KESTREL_TOKEN=choose-a-long-player-token
+KESTREL_PORT=8443
 ```
 
-Save this as `/etc/systemd/system/crosswind-hub.service`, then run `sudo systemctl enable --now crosswind-hub`.
+Save this as `/etc/systemd/system/kestrel-hub.service`, then run `sudo systemctl enable --now kestrel-hub`.
 ```ini
 [Unit]
 Description=Kestrel hub
 After=network-online.target
 
 [Service]
-EnvironmentFile=/etc/crosswind/hub.env
-ExecStart=/opt/crosswind/crosswind-admin --hub /opt/crosswind/data
+EnvironmentFile=/etc/kestrel/hub.env
+ExecStart=/opt/kestrel/kestrel-admin --hub /opt/kestrel/data
 Restart=always
 
 [Install]

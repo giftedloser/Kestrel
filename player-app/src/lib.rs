@@ -16,13 +16,13 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MEDIA: [&str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp4", "webm", "slide", "link"];
 
 pub fn default_home() -> PathBuf {
-    if let Ok(h) = std::env::var("CROSSWIND_HOME") {
+    if let Ok(h) = std::env::var("KESTREL_HOME") {
         return PathBuf::from(h);
     }
     if cfg!(windows) {
-        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("Crosswind")
+        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join("Kestrel")
     } else {
-        PathBuf::from("/opt/crosswind")
+        PathBuf::from("/opt/kestrel")
     }
 }
 
@@ -30,11 +30,11 @@ fn valid_host(h: &str) -> bool {
     !h.is_empty() && h.len() <= 63 && h != "localhost" && h.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// This screen's name at the hub: CROSSWIND_HOST, then the name saved from the options panel, then the
+/// This screen's name at the hub: KESTREL_HOST, then the name saved from the options panel, then the
 /// computer's hostname. Devices with no usable hostname (Android and Fire TV) get a generated name, kept in the home folder.
 pub fn hostname(home: &Path) -> String {
     let saved = read_json(&home.join("config.json"))["host"].as_str().map(str::to_string);
-    if let Some(h) = std::env::var("CROSSWIND_HOST").ok().or(saved).or_else(|| std::env::var("COMPUTERNAME").ok())
+    if let Some(h) = std::env::var("KESTREL_HOST").ok().or(saved).or_else(|| std::env::var("COMPUTERNAME").ok())
         .or_else(|| fs::read_to_string("/etc/hostname").ok()).map(|h| h.trim().to_string()).filter(|h| valid_host(h))
     {
         return h;
@@ -61,10 +61,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// Settings come from CROSSWIND_* env vars, then <home>/config.json (saved from the options
-    /// panel), then /etc/crosswind/agent.env (written by install-player.sh).
+    /// Settings come from KESTREL_* env vars, then <home>/config.json (saved from the options
+    /// panel), then /etc/kestrel/agent.env (written by install-player.sh).
     pub fn load(home: &Path) -> Result<Self, String> {
-        let env_file = fs::read_to_string(std::env::var("CROSSWIND_ENV_FILE").unwrap_or_else(|_| "/etc/crosswind/agent.env".into())).unwrap_or_default();
+        let env_file = fs::read_to_string(std::env::var("KESTREL_ENV_FILE").unwrap_or_else(|_| "/etc/kestrel/agent.env".into())).unwrap_or_default();
         let saved: Value = fs::read_to_string(home.join("config.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
         let get = |k: &str, j: &str| {
             std::env::var(k)
@@ -74,19 +74,19 @@ impl Config {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let ca = get("CROSSWIND_CA", "ca").unwrap_or_default();
+        let ca = get("KESTREL_CA", "ca").unwrap_or_default();
         let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20));
         if !ca.is_empty() {
             let pem = fs::read(&ca).map_err(|e| format!("Can't read the certificate file {ca}: {e}"))?;
             builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem).map_err(|e| format!("That certificate file isn't valid: {e}"))?);
         }
         Ok(Config {
-            server: get("CROSSWIND_SERVER", "server").ok_or("No hub address yet. Press O to connect this screen.")?.trim_end_matches('/').to_string(),
-            token: get("CROSSWIND_TOKEN", "token").ok_or("No player token yet. Press O to connect this screen.")?,
+            server: get("KESTREL_SERVER", "server").ok_or("No hub address yet. Press O to connect this screen.")?.trim_end_matches('/').to_string(),
+            token: get("KESTREL_TOKEN", "token").ok_or("No player token yet. Press O to connect this screen.")?,
             ca,
             home: home.to_path_buf(),
             host: hostname(home),
-            interval: get("CROSSWIND_INTERVAL", "interval").and_then(|v| v.parse().ok()).unwrap_or(30),
+            interval: get("KESTREL_INTERVAL", "interval").and_then(|v| v.parse().ok()).unwrap_or(30),
             client: builder.build().map_err(|e| e.to_string())?,
         })
     }
@@ -145,7 +145,7 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
         let mut res = cfg
             .client
             .get(format!("{}/releases/{rid}.zip", cfg.server))
-            .header("X-Crosswind-Token", &cfg.token)
+            .header("X-Kestrel-Token", &cfg.token)
             // Big playlists over busy Wi-Fi take a while; the client's 20s limit is for check-ins.
             .timeout(Duration::from_secs(1800))
             .send()
@@ -261,7 +261,7 @@ pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
     let want: Value = cfg
         .client
         .post(format!("{}/api/checkin", cfg.server))
-        .header("X-Crosswind-Token", &cfg.token)
+        .header("X-Kestrel-Token", &cfg.token)
         .json(&json!({ "host": cfg.host, "version": state["release"], "uptime": uptime(), "override": overridden, "player": format!("{} {VERSION}", if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Raspberry Pi" }),
                        "have": installed(&cfg.home), "showing": current(&cfg.home) }))
         .send()
@@ -344,7 +344,7 @@ pub fn send_screenshot(cfg: &Config) -> Result<(), String> {
     capture(&path)?;
     cfg.client
         .post(format!("{}/api/shot?host={}", cfg.server, cfg.host))
-        .header("X-Crosswind-Token", &cfg.token)
+        .header("X-Kestrel-Token", &cfg.token)
         .header("Content-Type", "image/jpeg")
         .body(fs::read(&path).map_err(|e| e.to_string())?)
         .send()
@@ -493,11 +493,11 @@ pub fn manifest(home: &Path, host: &str) -> Value {
 
 const STAGE: &str = include_str!("stage.html");
 
-/// Serves the stage at /__crosswind and the current release's files everywhere else.
+/// Serves the stage at /__kestrel and the current release's files everywhere else.
 /// Anything outside the release folder is refused.
 pub fn serve(home: &Path, host: &str, url_path: &str) -> (u16, &'static str, Vec<u8>) {
     let path = url_path.split(['?', '#']).next().unwrap_or("").trim_start_matches('/');
-    if path == "__crosswind" {
+    if path == "__kestrel" {
         let m = manifest(home, host).to_string().replace("</", "<\\/");
         return (200, "text/html; charset=utf-8", STAGE.replace("/*MANIFEST*/null", &m).into_bytes());
     }
@@ -629,7 +629,7 @@ async fn info(shared: tauri::State<'_, Arc<Shared>>) -> Result<Value, String> {
 async fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, token: String, ca: String, name: Option<String>) -> Result<String, String> {
     let server = server.trim().trim_end_matches('/').to_string();
     if !(server.starts_with("https://") || server.starts_with("http://")) {
-        return Err("Enter the hub address, like https://crosswind.example.local:8443.".into());
+        return Err("Enter the hub address, like https://kestrel.example.local:8443.".into());
     }
     let mut saved = read_json(&shared.home.join("config.json"));
     saved["server"] = json!(server);
@@ -765,8 +765,6 @@ async fn set_autostart(on: bool) -> Result<bool, String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = format!("\"{}\"", exe.display());
-    // The player was called Crosswind Player before the rename; drop that entry so it doesn't start twice.
-    let _ = std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", "Crosswind Player", "/f"]).output();
     let args: Vec<&str> = if on { vec!["add", RUN_KEY, "/v", "Kestrel Player", "/t", "REG_SZ", "/d", &exe, "/f"] } else { vec!["delete", RUN_KEY, "/v", "Kestrel Player", "/f"] };
     let ok = std::process::Command::new("reg").args(&args).output().map_err(|e| e.to_string())?.status.success();
     if ok || !on { Ok(autostart()) } else { Err("Couldn't change the Windows startup setting.".into()) }
@@ -784,9 +782,9 @@ fn exit_player(app: tauri::AppHandle) {
 
 // Windows and Android serve custom protocols as http://<name>.localhost; Linux uses the scheme itself.
 #[cfg(any(windows, target_os = "android"))]
-const START_URL: &str = "http://crosswind.localhost/__crosswind";
+const START_URL: &str = "http://kestrel.localhost/__kestrel";
 #[cfg(not(any(windows, target_os = "android")))]
-const START_URL: &str = "crosswind://localhost/__crosswind";
+const START_URL: &str = "kestrel://localhost/__kestrel";
 
 /// Set once the app knows where it keeps its files (on Android that's only known after startup).
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
@@ -880,9 +878,9 @@ fn serve_pages(home: PathBuf, host: String) {
                 let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
                 let (status, ctype, body) = if method != "GET" && method != "HEAD" {
                     (405, "text/plain", b"method not allowed".to_vec())
-                } else if let Some(target) = path.strip_prefix("/__crosswind/relay?url=") {
+                } else if let Some(target) = path.strip_prefix("/__kestrel/relay?url=") {
                     relay(&percent_decode(target))
-                } else if path.trim_start_matches('/').starts_with("__crosswind") {
+                } else if path.trim_start_matches('/').starts_with("__kestrel") {
                     (404, "text/plain", b"not found".to_vec()) // the stage stays on the player's own origin
                 } else {
                     let (status, ctype, body) = serve(&home, &host, path);
@@ -903,7 +901,7 @@ fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     let url = tauri::WebviewUrl::CustomProtocol(START_URL.parse().unwrap());
     #[cfg(desktop)]
     {
-        let windowed = std::env::var("CROSSWIND_WINDOWED").is_ok();
+        let windowed = std::env::var("KESTREL_WINDOWED").is_ok();
         let window = tauri::WebviewWindowBuilder::new(app, "main", url)
             .title("Kestrel Player")
             .inner_size(1280.0, 720.0)
@@ -923,7 +921,7 @@ fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![info, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect, show_link, hide_link])
-        .register_uri_scheme_protocol("crosswind", move |_ctx, req| {
+        .register_uri_scheme_protocol("kestrel", move |_ctx, req| {
             let (status, ctype, body) = match SHARED.get() {
                 Some(sh) => serve(&sh.home, &sh.host, req.uri().path()),
                 None => (503, "text/plain", b"starting".to_vec()),

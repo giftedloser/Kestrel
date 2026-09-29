@@ -43,9 +43,9 @@ export const isWeb = !inTauri && !import.meta.env.DEV;
 /** The hub's address, for building web player links. */
 export let hubUrl = isWeb ? location.origin : "";
 
-// The browser admin talks to its own hub with a session cookie. The X-Crosswind header marks requests
+// The browser admin talks to its own hub with a session cookie. The X-Kestrel header marks requests
 // as coming from this page, since other sites can't add custom headers to requests they send here.
-const WEB_HEADERS = { "Content-Type": "application/json", "X-Crosswind": "1" };
+const WEB_HEADERS = { "Content-Type": "application/json", "X-Kestrel": "1" };
 /** What a call throws when the browser session has expired. */
 export const SIGNED_OUT = "Signed out. Sign in again.";
 /** What the hub says to a wrong password, from the desktop app (admin/src-tauri/src/lib.rs) and the browser sign-in. */

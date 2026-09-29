@@ -167,9 +167,9 @@
   </div>
   <div class="body" id="tab-hub" hidden>
     <label class="f">Screen name<input type="text" id="hub-name" placeholder="lobby-tv" spellcheck="false" autocapitalize="off"></label>
-    <label class="f">Hub address<input type="text" id="hub-url" placeholder="https://crosswind.example.local:8443" spellcheck="false" autocapitalize="off"></label>
+    <label class="f">Hub address<input type="text" id="hub-url" placeholder="https://kestrel.example.local:8443" spellcheck="false" autocapitalize="off"></label>
     <label class="f">Player token<input type="password" id="hub-token" placeholder="Leave blank to keep the current token" autocomplete="off"></label>
-    <label class="f">Certificate file, only for a self-signed hub<input type="text" id="hub-ca" placeholder="/etc/crosswind/ca.pem" spellcheck="false"></label>
+    <label class="f">Certificate file, only for a self-signed hub<input type="text" id="hub-ca" placeholder="/etc/kestrel/ca.pem" spellcheck="false"></label>
     <div class="btns"><button class="btn primary" data-do="save-hub">Save and connect</button></div>
     <p class="msg" id="hub-msg"></p>
   </div>
@@ -191,7 +191,7 @@ const M = /*MANIFEST*/null;
 const T = window.__TAURI_INTERNALS__;
 // The web player (a TV's browser pointed at the hub) has no app behind it. Display changes on the screen
 // live in this browser's storage, and the hub is polled for changes instead of pushing them.
-const LOCAL_KEY = 'crosswind-local-' + M.host;
+const LOCAL_KEY = 'kestrel-local-' + M.host;
 const readLocal = () => { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null'); } catch { return null; } };
 let lastPoll = M.web ? Date.now() : 0;
 async function webCall(cmd, args) {
@@ -377,7 +377,7 @@ if (M.kind === 'page') {
     f.src = M.pages + 'index.html';
     f.onload = () => document.body.classList.contains('panel-open') || f.focus();
     addEventListener('message', (e) => {
-      if (e.source === f.contentWindow && e.data?.crosswind === 'key') dispatchEvent(new KeyboardEvent('keydown', { key: String(e.data.key) }));
+      if (e.source === f.contentWindow && e.data?.kestrel === 'key') dispatchEvent(new KeyboardEvent('keydown', { key: String(e.data.key) }));
     });
   }
   else if (M.web) f.src = fileUrl('index.html');

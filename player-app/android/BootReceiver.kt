@@ -1,4 +1,4 @@
-package com.crosswind.player
+package com.kestrel.player
 
 import android.content.BroadcastReceiver
 import android.content.Context

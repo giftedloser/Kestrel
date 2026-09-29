@@ -1,4 +1,4 @@
-//! The Kestrel hub, built into the admin app. Runs headless with `crosswind-admin --hub <data folder>`.
+//! The Kestrel hub, built into the admin app. Runs headless with `kestrel-admin --hub <data folder>`.
 //!
 //! Everything lives in the data folder: content/, releases/, shots/, state.json, and hub.json.
 use base64::Engine;
@@ -21,7 +21,7 @@ const MAX_SHOT: usize = 2 * 1024 * 1024;
 const MAX_FAILURES: u32 = 10; // wrong passwords or tokens from one address before it waits
 const LOCKOUT_SECS: f64 = 300.0;
 const MAX_CONNECTIONS: usize = 256; // requests served at once; more get a busy reply. Downloads stream, so each one is cheap.
-const STREAM_FILE: &str = "x-crosswind/file"; // route() reply type meaning "stream the file at this path"
+const STREAM_FILE: &str = "x-kestrel/file"; // route() reply type meaning "stream the file at this path"
 const WRITE_EVERY: f64 = 30.0; // check-ins and screenshots write state.json at most this often
 const KEEP_UNUSED_RELEASES: f64 = 86400.0; // snapshots no screen uses are deleted after a day
 
@@ -361,14 +361,14 @@ impl Hub {
                 status: 200,
                 ctype: "application/json",
                 body: br#"{"ok":true}"#.to_vec(),
-                headers: vec![("Set-Cookie", format!("cw_session={token}; {}; Max-Age={}", self.cookie_flags(), SESSION_SECS as u64))],
+                headers: vec![("Set-Cookie", format!("kestrel_session={token}; {}; Max-Age={}", self.cookie_flags(), SESSION_SECS as u64))],
             });
         }
         if !get && path == "/api/logout" {
-            if let Some(t) = cookie(req, "cw_session") {
+            if let Some(t) = cookie(req, "kestrel_session") {
                 self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(&t);
             }
-            return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Set-Cookie", format!("cw_session=; {}; Max-Age=0", self.cookie_flags()))] });
+            return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Set-Cookie", format!("kestrel_session=; {}; Max-Age=0", self.cookie_flags()))] });
         }
         if !(get && path.starts_with("/p/")) {
             return None;
@@ -834,7 +834,7 @@ impl Hub {
             let (status, ctype, body) = self.route(&mut req);
             Reply { status, ctype, body, headers: vec![("Cache-Control", "no-store".into())] }
         });
-        let from_browser_admin = req.headers().iter().any(|h| h.field.equiv("X-Crosswind"));
+        let from_browser_admin = req.headers().iter().any(|h| h.field.equiv("X-Kestrel"));
         let path = req.url().to_string();
         // Log changes and errors. Reads, check-ins, and screenshots succeed constantly and would flood the log.
         let routine = *req.method() == tiny_http::Method::Get || path == "/api/checkin" || path.starts_with("/api/shot?");
@@ -865,7 +865,7 @@ impl Hub {
 
     fn route(&self, req: &mut tiny_http::Request) -> (u16, &'static str, Vec<u8>) {
         let header = |name: &'static str| req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string()).unwrap_or_default();
-        let (auth, token) = (header("Authorization"), header("X-Crosswind-Token"));
+        let (auth, token) = (header("Authorization"), header("X-Kestrel-Token"));
         let ip = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
         // Only passwords count toward the lockout. Tokens are long and random, and a screen with an
         // old token behind the same router shouldn't lock out the rest of the site.
@@ -881,8 +881,8 @@ impl Hub {
             .is_some_and(|pw| !pw.is_empty() && same(&sha256(pw.as_bytes()), &self.password_hash));
         let admin = admin_pw
             // Browser admin: a session cookie, plus a custom header on changes, which other sites can't send.
-            || (cookie(req, "cw_session").is_some_and(|t| self.session_ok(&t))
-                && (*req.method() == tiny_http::Method::Get || header("X-Crosswind") == "1"));
+            || (cookie(req, "kestrel_session").is_some_and(|t| self.session_ok(&t))
+                && (*req.method() == tiny_http::Method::Get || header("X-Kestrel") == "1"));
         let player = !token.is_empty() && same(&sha256(token.as_bytes()), &self.token_hash);
         if basic && !admin_pw {
             self.failed(&ip);
@@ -1117,16 +1117,16 @@ pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &
     fs::write(data.join("hub.json"), serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())
 }
 
-/// Runs the hub until the process ends. CROSSWIND_PASSWORD, CROSSWIND_TOKEN, and CROSSWIND_PORT override hub.json.
+/// Runs the hub until the process ends. KESTREL_PASSWORD, KESTREL_TOKEN, and KESTREL_PORT override hub.json.
 pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     let cfg: Value = fs::read_to_string(data.join("hub.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let password_hash = env("CROSSWIND_PASSWORD").map(|p| sha256(p.as_bytes())).unwrap_or_else(|| s(&cfg["password_sha256"]));
-    let token_hash = env("CROSSWIND_TOKEN").map(|t| sha256(t.as_bytes())).unwrap_or_else(|| s(&cfg["token_sha256"]));
+    let password_hash = env("KESTREL_PASSWORD").map(|p| sha256(p.as_bytes())).unwrap_or_else(|| s(&cfg["password_sha256"]));
+    let token_hash = env("KESTREL_TOKEN").map(|t| sha256(t.as_bytes())).unwrap_or_else(|| s(&cfg["token_sha256"]));
     if password_hash.is_empty() || token_hash.is_empty() {
         return Err(format!("No hub settings in {}. Set this PC up as the hub from Kestrel Admin first.", data.display()));
     }
-    let port: u16 = env("CROSSWIND_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
+    let port: u16 = env("KESTREL_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
     let server = if !s(&cfg["cert"]).is_empty() {
         let read = |k: &str| fs::read(s(&cfg[k])).map_err(|e| format!("Can't read the {k} file: {e}"));
         tiny_http::Server::https(("0.0.0.0", port), tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })

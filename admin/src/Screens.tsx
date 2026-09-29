@@ -72,8 +72,8 @@ function GroupField({ value, onChange, groups }: { value: string; onChange: (v: 
   return (
     <label className="field">
       <span>Group <em>optional, like the venue</em></span>
-      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="Harbor Grill" maxLength={80} list="crosswind-groups" />
-      <datalist id="crosswind-groups">
+      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="Harbor Grill" maxLength={80} list="kestrel-groups" />
+      <datalist id="kestrel-groups">
         {groups.map((g) => <option key={g} value={g} />)}
       </datalist>
     </label>
