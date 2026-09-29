@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { connect, demoParam, existingHub, isWeb, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState } from "./hub";
+import { connect, demoParam, existingHub, isWeb, playerToken, replaceToken, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState } from "./hub";
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
-import { Modal, Seg } from "./ui";
+import { ConfirmButton, Modal, Seg } from "./ui";
 import { version } from "../package.json";
 import lockupLight from "./brand/lockup-dark-on-light.svg";
 import lockupDark from "./brand/lockup-light-on-dark.svg";
@@ -262,6 +262,34 @@ function applyTheme(t: Theme) {
 }
 applyTheme((saved("kestrel-theme") as Theme) || "system");
 
+/** The token screens connect with: shown on request, copied, or replaced. */
+function PlayerToken() {
+  const [token, setToken] = useState<string | null | undefined>();
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const show = () => playerToken().then(setToken, (e) => setError(String(e)));
+  const replace = () => replaceToken().then(setToken, (e) => setError(String(e)));
+  return (
+    <div className="field">
+      <span>Player token <em>screens use this to connect</em></span>
+      {token ? (
+        <div className="copy-row">
+          <code>{token}</code>
+          <button type="button" className="btn sm" onClick={() => navigator.clipboard.writeText(token).then(() => setCopied(true), () => {})}>{copied ? "Copied" : "Copy"}</button>
+        </div>
+      ) : token === null ? (
+        <p className="hint">This hub was set up before Kestrel kept its token, so it can't show it. Make a new one to see it, then enter it on each screen.</p>
+      ) : (
+        <div><button type="button" className="btn sm" onClick={show}>Show token</button></div>
+      )}
+      {token !== undefined && (
+        <div><ConfirmButton className="link" label="Make a new token" confirm="Click again. Every screen needs the new token." onConfirm={replace} /></div>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => void; onSignOut: () => void }) {
   const [theme, setTheme] = useState<Theme>((saved("kestrel-theme") as Theme) || "system");
   return (
@@ -272,6 +300,7 @@ function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => voi
           <span>Hub</span>
           <p className="copy-sm">{url}</p>
         </div>
+        <PlayerToken />
         <p className="hint">Kestrel {version}</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>

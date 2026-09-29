@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { act, addScreen, demoParam, editScreen, hubUrl, requestScreenshot, screenshot, webCode, type Action, type HubState, type Player, type Settings, type Slot } from "./hub";
-import { ago, ConfirmButton, Fold, Modal, Seg, SheetClose, span, type Say } from "./ui";
+import { ago, ConfirmButton, ContextMenu, Fold, Modal, Seg, SheetClose, span, type MenuAt, type Say } from "./ui";
 
 /** What kind of screen it is, from what its player reports: "Windows 1.0.0", "Android 1.0.0", "web". */
 const device = (p: Player) => (p.player === "web" ? "Web browser" : p.player ? p.player.replace(/^app /, "App ") : p.seen ? "Chromium (older player)" : "Not connected yet");
@@ -32,12 +32,12 @@ function Shot({ p, now, className = "" }: { p: Player; now: number; className?: 
   return url ? <img className={`shot ${className}`} src={url} alt={`What ${nameOf(p)} is showing`} /> : null;
 }
 
-function Screen({ p, now, selected, onSelect }: { p: Player; now: number; selected: boolean; onSelect: () => void }) {
+function Screen({ p, now, selected, onSelect, onMenu }: { p: Player; now: number; selected: boolean; onSelect: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const s = status(p);
   const showing = p.showing_content ?? p.content;
   const [venue, item] = showing?.includes("/") ? showing.split("/", 2) : ["", showing];
   return (
-    <button className="screen" aria-pressed={selected} onClick={onSelect}>
+    <button className="screen" aria-pressed={selected} onClick={onSelect} onContextMenu={onMenu}>
       <div className={`glass-frame ${sideways(p.settings) ? "portrait" : ""}`}>
         <div className={`glass ${s.tone}`}>
           {!p.online ? (
@@ -477,6 +477,22 @@ export function Screens({ hub, refresh, say, onLibrary }: { hub: HubState; refre
   }, []);
   const [adding, setAdding] = useState(demoParam("open") === "add");
   const [pushing, setPushing] = useState(demoParam("open") === "push" ? demoParam("group") ?? "" : "");
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+
+  function openMenu(e: React.MouseEvent, p: Player) {
+    e.preventDefault();
+    setSelected(p.host);
+    const prev = p.history?.[p.history.length - 1];
+    setMenu({ x: e.clientX, y: e.clientY, items: [
+      { label: "Push latest files", onClick: () => run("push", p.host), disabled: !p.content },
+      { label: "Refresh screen", onClick: () => run("reload", p.host) },
+      { label: "Take screenshot", onClick: () => requestScreenshot(p.host).then(() => say(`Asked ${nameOf(p)} for a screenshot. It arrives within 30 seconds.`), (err) => say(String(err), true)), disabled: !p.online },
+      ...(p.group ? [{ label: `Push to ${p.group}…`, onClick: () => setPushing(p.group!) }] : []),
+      "-",
+      { label: prev ? `Roll back to ${prev.content}` : "Nothing to roll back to", onClick: () => run("rollback", p.host), disabled: !prev },
+      { label: "Remove screen", onClick: () => run("forget", p.host), danger: true, confirm: "Click again to remove" },
+    ] });
+  }
 
   async function run(action: Action, host: string, content?: string) {
     try {
@@ -580,7 +596,7 @@ export function Screens({ hub, refresh, say, onLibrary }: { hub: HubState; refre
                 )}
                 <div className="wall">
                   {members.map((p) => (
-                    <Screen key={p.host} p={p} now={hub.now} selected={p.host === selected} onSelect={() => { setSelected(p.host); setSheet(true); }} />
+                    <Screen key={p.host} p={p} now={hub.now} selected={p.host === selected} onSelect={() => { setSelected(p.host); setSheet(true); }} onMenu={(e) => openMenu(e, p)} />
                   ))}
                 </div>
               </div>
@@ -596,6 +612,7 @@ export function Screens({ hub, refresh, say, onLibrary }: { hub: HubState; refre
         )}
       </div>
       {sheet && <div className="sheet-backdrop" onClick={() => setSheet(false)} aria-hidden="true" />}
+      {menu && <ContextMenu at={menu} onClose={() => setMenu(null)} />}
       {adding && <AddScreen groups={groups} onClose={() => setAdding(false)} onAdded={(h) => { setSelected(h); refresh(); }} say={say} />}
       {pushing && <PushGroup group={pushing} members={hub.players.filter((p) => p.group === pushing)} hub={hub} onClose={() => setPushing("")} say={say} refresh={refresh} />}
     </>

@@ -123,6 +123,7 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     let hub_exe = data.join("kestrel-hub.exe");
     let script = format!(
         "try {{ schtasks /End /TN 'Kestrel Hub' *> $null }} catch {{}}\n\
+         Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue }} | Where-Object Name -eq 'kestrel-hub' | Stop-Process -Force\n\
          $ErrorActionPreference = 'Stop'\n\
          Start-Sleep -Seconds 1\n\
          Copy-Item -LiteralPath '{exe}' -Destination '{hub}' -Force\n\
@@ -150,14 +151,31 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     if !ran.success() {
         return Err("Windows didn't allow the setup. Choose Yes on the permission prompt and try again.".into());
     }
+    // Wait for this version of the hub to answer. Something else on the port means the hub couldn't start.
+    let scheme = if cert.trim().is_empty() { "http" } else { "https" };
+    let client = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(std::time::Duration::from_secs(3)).build().map_err(|e| e.to_string())?;
+    let mut other = None;
     for _ in 0..30 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into()).to_lowercase();
-            return Ok(format!("{}://{host}:{port}", if cert.trim().is_empty() { "http" } else { "https" }));
+        if let Ok(res) = client.get(format!("{scheme}://127.0.0.1:{port}/admin/")).send().await {
+            if res.headers().get("X-Kestrel-Hub").and_then(|v| v.to_str().ok()) == Some(env!("CARGO_PKG_VERSION")) {
+                let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into()).to_lowercase();
+                return Ok(format!("{scheme}://{host}:{port}"));
+            }
+            other = Some(port_owner(port));
         }
         tokio_sleep(500).await;
     }
-    Err(format!("The hub was set up but isn't answering on port {port} yet. Check {} for errors.", data.join("hub.log").display()))
+    Err(match other {
+        Some(name) => format!("Another program ({name}) is using port {port}, so the hub can't start. Stop it, or remove it from Task Scheduler, then run setup again."),
+        None => format!("The hub was set up but isn't answering on port {port} yet. Check {} for errors.", data.join("hub.log").display()),
+    })
+}
+
+/// The name of the program listening on a port, for setup's error message.
+fn port_owner(port: u16) -> String {
+    let cmd = format!("(Get-Process -Id (Get-NetTCPConnection -LocalPort {port} -State Listen | Select-Object -First 1).OwningProcess).Name");
+    std::process::Command::new("powershell").args(["-NoProfile", "-Command", &cmd]).output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "unknown".into())
 }
 
 /// hub.json in a data folder, if a hub has been set up there.
@@ -213,6 +231,27 @@ pub fn run() {
     tauri::Builder::default()
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![connect, api, api_bytes, setup_hub, existing_hub])
+        // Library previews: kestrel-preview://localhost/<name>/<file> loads that file from the hub. Its own
+        // origin keeps previewed pages apart from the app, and relative paths in a page work.
+        .register_asynchronous_uri_scheme_protocol("kestrel-preview", |ctx, req, responder| {
+            use tauri::Manager;
+            let conn = ctx.app_handle().state::<State>().0.lock().unwrap().as_ref().map(|c| (c.client.clone(), c.url.clone(), c.password.clone()));
+            let path = req.uri().path().to_string();
+            tauri::async_runtime::spawn(async move {
+                let reply = |status: u16, ctype: String, body: Vec<u8>| {
+                    tauri::http::Response::builder().status(status).header("Content-Type", ctype).header("Content-Security-Policy", "sandbox allow-scripts").header("Access-Control-Allow-Origin", "*").body(body).unwrap()
+                };
+                let Some((client, url, password)) = conn else { return responder.respond(reply(401, "text/plain".into(), b"Not connected.".to_vec())) };
+                match client.get(format!("{url}/preview{path}")).basic_auth("admin", Some(&password)).send().await {
+                    Ok(res) => {
+                        let status = res.status().as_u16();
+                        let ctype = res.headers().get("Content-Type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+                        responder.respond(reply(status, ctype, res.bytes().await.map(|b| b.to_vec()).unwrap_or_default()));
+                    }
+                    Err(e) => responder.respond(reply(502, "text/plain".into(), e.to_string().into_bytes())),
+                }
+            });
+        })
         .run(tauri::generate_context!())
         .expect("error while running Kestrel admin");
 }

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { demoParam, preview } from "./hub";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { demoParam, pageUrl, preview } from "./hub";
 
 const days = (s: number) => {
   const d = Math.round(s / 86400);
@@ -52,7 +52,7 @@ export function Seg<T extends string | number>({ label, value, options, onChange
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const back = useRef(document.activeElement as HTMLElement | null); // read before the dialog takes focus
   useEffect(() => {
@@ -61,7 +61,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => back.current?.focus(); // return to the button that opened it
   }, []);
   return (
-    <dialog ref={ref} className="modal" onClose={onClose} onCancel={onClose} aria-label={title}>
+    <dialog ref={ref} className={`modal ${wide ? "wide" : ""}`} onClose={onClose} onCancel={onClose} aria-label={title}>
       <div className="modal-head">
         <h2>{title}</h2>
         <button className="icon-btn" aria-label="Close" onClick={onClose}>
@@ -73,8 +73,60 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   );
 }
 
+export type MenuItem = { label: string; onClick: () => void; disabled?: boolean; danger?: boolean; confirm?: string } | "-";
+export type MenuAt = { x: number; y: number; items: MenuItem[] };
+
+/** A right-click menu at the pointer. Closes on a pick, a click elsewhere, Escape, or scrolling. */
+export function ContextMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [armed, setArmed] = useState(-1);
+  const [pos, setPos] = useState({ left: at.x, top: at.y });
+  useLayoutEffect(() => {
+    const r = ref.current!.getBoundingClientRect(); // keep it inside the window
+    setPos({ left: Math.min(at.x, innerWidth - r.width - 8), top: Math.min(at.y, innerHeight - r.height - 8) });
+    ref.current!.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+  }, [at]);
+  useEffect(() => {
+    const away = (e: Event) => !ref.current?.contains(e.target as Node) && onClose();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const all = [...ref.current!.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+      const i = all.indexOf(document.activeElement as HTMLElement);
+      all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+    };
+    addEventListener("pointerdown", away, true);
+    addEventListener("keydown", key, true);
+    addEventListener("scroll", onClose, true);
+    addEventListener("resize", onClose);
+    addEventListener("blur", onClose);
+    return () => {
+      removeEventListener("pointerdown", away, true);
+      removeEventListener("keydown", key, true);
+      removeEventListener("scroll", onClose, true);
+      removeEventListener("resize", onClose);
+      removeEventListener("blur", onClose);
+    };
+  }, [onClose]);
+  return (
+    <div ref={ref} className="menu" role="menu" style={pos} onContextMenu={(e) => e.preventDefault()}>
+      {at.items.map((it, i) =>
+        it === "-" ? (
+          <hr key={i} />
+        ) : (
+          <button key={i} role="menuitem" className={`${it.danger ? "danger" : ""} ${armed === i ? "armed" : ""}`} disabled={it.disabled}
+            onClick={() => (it.confirm && armed !== i ? setArmed(i) : (onClose(), it.onClick()))}>
+            {armed === i ? it.confirm : it.label}
+          </button>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** A thumbnail of a library file, loaded through the app. */
-export function Thumb({ name, file, className = "" }: { name: string; file: string; className?: string }) {
+export function Thumb({ name, file, className = "", play }: { name: string; file: string; className?: string; play?: boolean }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     let live = true;
@@ -84,7 +136,36 @@ export function Thumb({ name, file, className = "" }: { name: string; file: stri
     };
   }, [name, file]);
   if (!url) return <div className={`thumb ${className}`} />;
-  return isVideo(file) ? <video className={`thumb ${className}`} src={url} muted playsInline preload="metadata" /> : <img className={`thumb ${className}`} src={url} alt="" />;
+  return isVideo(file) ? <video className={`thumb ${className}`} src={url} muted playsInline preload="metadata" autoPlay={play} loop={play} /> : <img className={`thumb ${className}`} src={url} alt="" />;
+}
+
+/** A library web page drawn at 1920x1080 and scaled to fit. On a card it only runs while the card is on screen. */
+export function PagePreview({ name, card }: { name: string; card?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0);
+  const [shown, setShown] = useState(!card);
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    pageUrl(name).then(setSrc, () => {});
+  }, [name]);
+  useEffect(() => {
+    const el = box.current!;
+    const ro = new ResizeObserver(([e]) => setScale(e.contentRect.width / 1920));
+    ro.observe(el);
+    const io = card ? new IntersectionObserver(([e]) => setShown(e.isIntersecting), { rootMargin: "200px" }) : null;
+    io?.observe(el);
+    return () => {
+      ro.disconnect();
+      io?.disconnect();
+    };
+  }, [card]);
+  return (
+    <div ref={box} className={`page-preview ${card ? "card" : ""}`}>
+      {shown && scale > 0 && src && (
+        <iframe src={src} sandbox="allow-scripts" title={`Preview of ${name}`} tabIndex={card ? -1 : 0} aria-hidden={card || undefined} style={{ transform: `scale(${scale})` }} />
+      )}
+    </div>
+  );
 }
 
 export function PageGlyph() {

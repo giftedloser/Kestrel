@@ -54,6 +54,8 @@ function items(): Item[] {
   }));
 }
 
+let token = "3f9c0a7be21d4c6e8a5f0b1d2e3c4a5b6c7d";
+
 export async function demo<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   await new Promise((r) => setTimeout(r, 150));
   hub.now = now();
@@ -74,6 +76,10 @@ export async function demo<T>(cmd: string, args: Record<string, unknown>): Promi
     return new TextEncoder().encode(swatch(file.length * 37, file.replace(/^\d+-|\.svg$/g, ""))).buffer as T;
   }
   if (path === "/api/library") return { items: items() } as T;
+  if (path === "/api/token") {
+    if (args.body) token = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, "0")).join("");
+    return { token } as T;
+  }
   if (path === "/api/alert") hub.alert = { id: String(Date.now()), title: body.title, text: body.text, level: body.level, group: body.group, at: now() };
   if (path === "/api/alert/clear") hub.alert = null;
   if (path === "/api/add") {
