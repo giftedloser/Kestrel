@@ -32,9 +32,18 @@ export function Seg<T extends string | number>({ label, value, options, onChange
   return (
     <div className="field">
       <span>{label}</span>
-      <div className={`seg ${cols ? "grid" : ""}`} role="radiogroup" aria-label={label} style={cols ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } : undefined}>
+      <div className={`seg ${cols ? "grid" : ""}`} role="radiogroup" aria-label={label} style={cols ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } : undefined}
+        onKeyDown={(e) => {
+          // Arrow keys move the choice, like any radio group.
+          const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+          if (!step) return;
+          e.preventDefault();
+          const i = (options.findIndex(([v]) => v === value) + step + options.length) % options.length;
+          onChange(options[i][0]);
+          (e.currentTarget.children[i] as HTMLElement).focus();
+        }}>
         {options.map(([v, text]) => (
-          <button key={String(v)} role="radio" aria-checked={v === value} onClick={() => onChange(v)}>
+          <button key={String(v)} role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} onClick={() => onChange(v)}>
             {text}
           </button>
         ))}
@@ -45,9 +54,11 @@ export function Seg<T extends string | number>({ label, value, options, onChange
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const back = useRef(document.activeElement as HTMLElement | null); // read before the dialog takes focus
   useEffect(() => {
     ref.current?.showModal();
     ref.current?.querySelector<HTMLElement>("input, select, textarea")?.focus(); // start in the first field, not on Close
+    return () => back.current?.focus(); // return to the button that opened it
   }, []);
   return (
     <dialog ref={ref} className="modal" onClose={onClose} onCancel={onClose} aria-label={title}>
