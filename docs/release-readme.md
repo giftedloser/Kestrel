@@ -1,4 +1,4 @@
-# Kestrel 1.1.0
+# Kestrel 1.1.1
 
 Kestrel runs menu and info screens. The full walkthrough is in **Kestrel User Guide.pdf**, and **Quick setup** has a one-page card for each kind of setup: the hub, Windows, Raspberry Pi, Fire TV and Android TV, and smart TVs with no box. This file is the short version.
 

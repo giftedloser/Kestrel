@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Keep alerts, settings, refreshes and local schedules responsive during release transfers; retain last-good playback and clean failed downloads.
+- Protect scheduled content, reject empty releases and duplicate creation, serialize snapshots with edits, and persist intentional state changes atomically before updating caches.
+- Preserve editor drafts on errors, give slide assets distinct ownership, keep HTML folder paths and PDFs, and refresh previews after edits or invalid keys.
+- Stream hub and Windows player media with byte ranges, preserve older deflated releases, allow HTML controls, and retain fetch cancellation.
+- Correct Windows setup argument quoting and reject drive-root destinations. Release metadata remains at 1.1.1.
+
+
 ## 1.1.1
 
 - **Library previews.** Web page cards show the page itself, scaled down. **Preview** in the details panel or the right-click menu opens any item full size: web pages run, and playlists step through their files.

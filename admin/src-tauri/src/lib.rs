@@ -84,12 +84,34 @@ async fn api_bytes(state: tauri::State<'_, State>, path: String) -> Result<tauri
     Ok(tauri::ipc::Response::new(res.bytes().await.map_err(|e| e.to_string())?.to_vec()))
 }
 
+// Windows parses a command line string, so quotes and trailing backslashes need escaping.
+fn windows_argument(value: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in value.chars() {
+        if c == '\\' { slashes += 1; continue }
+        out.extend(std::iter::repeat_n('\\', if c == '\"' { slashes * 2 + 1 } else { slashes }));
+        out.push(c);
+        slashes = 0;
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('\"');
+    out
+}
+
+fn valid_hub_folder(path: &std::path::Path) -> bool {
+    path.is_absolute() && std::path::absolute(path).is_ok_and(|full| full.components().any(|c| matches!(c, std::path::Component::Normal(_))))
+}
+
 /// Makes this PC the hub: saves hub.json in the data folder, then (after one Windows permission
 /// prompt) copies this program there and registers a startup task that runs it as `--hub` in the
 /// background, restarting it if it ever stops. Opens the port in Windows Firewall.
 #[tauri::command]
 async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String, update: Option<bool>) -> Result<String, String> {
     let data = std::path::PathBuf::from(data.trim());
+    if cfg!(windows) && !valid_hub_folder(&data) {
+        return Err("Choose a full folder below the drive root, like D:\\Kestrel.".into());
+    }
     // Updating keeps hub.json (password, token, port, certificate) and only installs this version.
     let (port, cert) = if update.unwrap_or(false) {
         let cfg = existing(&data).ok_or("There's no hub in that folder to update.")?;
@@ -99,9 +121,6 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     };
     if !cfg!(windows) {
         return Err("On Linux, run kestrel-admin --hub <data folder> as a service instead.".into());
-    }
-    if !data.is_absolute() {
-        return Err("Choose a full folder path, like D:\\Kestrel.".into());
     }
     if !update.unwrap_or(false) {
         if password.chars().count() < 8 {
@@ -128,7 +147,7 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
          $ErrorActionPreference = 'Stop'\n\
          Start-Sleep -Seconds 1\n\
          Copy-Item -LiteralPath '{exe}' -Destination '{hub}' -Force\n\
-         $a = New-ScheduledTaskAction -Execute '{hub}' -Argument '--hub \"{data}\"'\n\
+         $a = New-ScheduledTaskAction -Execute '{hub}' -Argument '{arguments}'\n\
          $t = New-ScheduledTaskTrigger -AtStartup\n\
          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)\n\
          Register-ScheduledTask -TaskName 'Kestrel Hub' -Action $a -Trigger $t -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null\n\
@@ -137,7 +156,7 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
          Start-ScheduledTask -TaskName 'Kestrel Hub'\n",
         exe = q(&exe),
         hub = q(&hub_exe),
-        data = q(&data), // a folder name with an apostrophe would otherwise break the script
+        arguments = format!("--hub {}", windows_argument(&data.to_string_lossy())).replace('\'', "''"),
     );
     let ps1 = data.join("setup-hub.ps1");
     std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
@@ -266,4 +285,28 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Kestrel admin");
+}
+
+#[cfg(all(test, windows))]
+mod setup_tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn setup_arguments_round_trip_through_a_process() {
+        for path in [r"C:\Kestrel", "C:\\Kestrel\\", "C:\\Team's display folder\\", r#"C:\quote"and\tail\"#] {
+            let output = std::process::Command::new("python")
+                .args(["-c", "import json,sys; print(json.dumps(sys.argv[1:]))"])
+                .raw_arg(format!("--hub {}", windows_argument(path)))
+                .output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), serde_json::json!(["--hub",path]));
+        }
+    }
+
+    #[test]
+    fn setup_refuses_drive_roots() {
+        for path in ["C:\\", "D:/", "C:\\.\\", "C:\\Kestrel\\..\\", "C:"] { assert!(!valid_hub_folder(std::path::Path::new(path)), "{path}"); }
+        for path in ["C:\\Kestrel", "C:\\Kestrel\\", "D:/Display files/"] { assert!(valid_hub_folder(std::path::Path::new(path)), "{path}"); }
+    }
 }

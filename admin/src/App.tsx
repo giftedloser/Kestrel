@@ -45,6 +45,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
 
   // A hub is already set up in this folder: install this version and keep its password, token, and screens.
   async function update() {
+    if (/^[A-Za-z]:[\\/]*(?:\.[\\/]*)?$/.test(data.trim())) return setError("Choose a folder below the drive root, like C:\\Kestrel.");
     setBusy(true);
     setError("");
     try {
@@ -59,6 +60,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (/^[A-Za-z]:[\\/]*(?:\.[\\/]*)?$/.test(data.trim())) return setError("Choose a folder below the drive root, like C:\\Kestrel.");
     if (existing) return update();
     if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Kestrel or D:\\Kestrel.");
     if (password.length < 8) return setError("Use an admin password of at least 8 characters.");
