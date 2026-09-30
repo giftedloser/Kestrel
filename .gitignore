@@ -16,3 +16,13 @@ data/
 .DS_Store
 Thumbs.db
 *.log
+
+# Design and brand working files, kept outside the repo
+KESTREL UI KIT MASTER.zip
+kestral art.png
+/icon.svg
+/artifacts/
+/output/
+
+# Browser automation snapshots
+.playwright-mcp/
