@@ -416,18 +416,24 @@ function onKey(e) {
   const open = ((e.key === 'o' || e.key === 'O') && !typing && !e.ctrlKey && !e.altKey && !e.metaKey) || e.key === 'ContextMenu' || e.key === 'F1';
   if (open) { e.preventDefault(); toggle(); }
   else if ((e.key === 'q' || e.key === 'Q') && !typing && !M.web && !e.ctrlKey && !e.altKey && !e.metaKey) call('exit_player'); // Q quits the player
-  else if (document.body.classList.contains('panel-open') && e.key.startsWith('Arrow') && !typing && !e.target.closest?.('[role=tab]')) {
-    // TV remotes have arrows, not Tab: move between the panel's controls in order.
-    const all = [...panel.querySelectorAll('button, input, select')].filter((el) => el.offsetParent && !el.disabled);
+  else if (document.body.classList.contains('panel-open') && e.key.startsWith('Arrow')
+    && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || !(typing || e.target.closest?.('[role=tab]')))) {
+    // TV remotes have arrows, not Tab: move between the open tab and its controls in order. Up and
+    // Down always move, so a remote never gets stuck in a field; Left and Right stay with text
+    // cursors, sliders, and the tab strip.
+    const all = [panel.querySelector('[aria-selected="true"]'), ...panel.querySelectorAll('.body button, .body input, .body select')].filter((el) => el.offsetParent && !el.disabled);
     const at = all.indexOf(document.activeElement);
     const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
     all[Math.max(0, Math.min(all.length - 1, at < 0 ? 0 : at + step))]?.focus();
     e.preventDefault();
   }
   else if (e.key === 'Escape' && document.body.classList.contains('panel-open')) toggle(false);
+  else if (e.key === 'Enter' && e.target.type === 'checkbox') e.target.click(); // a remote's Select
   touch();
 }
 addEventListener('keydown', onKey);
+// Android passes the remote's Menu and Back here (see MainActivity.kt). Back only closes the panel.
+window.kestrelRemote = (key) => (key === 'menu' || document.body.classList.contains('panel-open')) && toggle();
 // Web links play in frames. A frame that takes the keyboard would swallow O and the remote's Menu
 // button, so link frames never keep focus. (Web pages on player boxes keep it; see above.)
 addEventListener('blur', () => setTimeout(() => {
