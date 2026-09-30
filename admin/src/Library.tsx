@@ -77,7 +77,7 @@ function Pickers({ onPick, filesLabel = "Choose files", folderLabel = "Choose fo
 
 type Kind = "files" | "slide" | "link";
 
-function NewContent({ onClose, onNext, onDone, say, dropped }: { onClose: () => void; onNext: (name: string, kind: "slide" | "link") => void; onDone: (name: string) => void; say: Say; dropped?: File[] }) {
+function NewContent({ onClose, onNext, onDone, say, dropped, names }: { onClose: () => void; onNext: (name: string, kind: "slide" | "link") => void; onDone: (name: string) => void; say: Say; dropped?: File[]; names: string[] }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<Kind>("files");
   const [picked, setPicked] = useState<{ list: File[]; folder: boolean } | null>(dropped ? { list: dropped, folder: false } : null);
@@ -88,12 +88,13 @@ function NewContent({ onClose, onNext, onDone, say, dropped }: { onClose: () => 
     e.preventDefault();
     const n = name.trim().replace(/^\/+|\/+$/g, "");
     if (!NAME.test(n)) return setError("Name it like venue/item, for example harbor-grill/lunch. Letters, numbers, dots, dashes, and underscores only.");
+    if (names.includes(n)) return setError(`${n} already exists. Pick a different name or replace it from its details.`);
     if (kind !== "files") return onNext(n, kind);
     if (!picked) return setError("Choose the files or folder to upload.");
     setBusy(true);
     try {
       const files = await prepareFiles(picked.list, picked.folder);
-      await putContent(n, files, true);
+      await putContent(n, files, true, true);
       say(`Added ${n} to the library.`);
       onDone(n);
       onClose();
@@ -472,7 +473,8 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
   }, []);
 
   async function create(name: string, files: Upload[], message: string) {
-    await putContent(name, files, true);
+    if (items?.some((item) => item.name === name)) throw new Error(`${name} already exists. Pick a different name.`);
+    await putContent(name, files, true, true);
     say(message);
     setCreating(null);
     setSelected(name);
@@ -573,7 +575,7 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
       {menu && <ContextMenu at={menu} onClose={() => setMenu(null)} />}
       {previewing && <Preview item={previewing} onClose={() => setPreviewing(null)} />}
       {adding && (
-        <NewContent dropped={dropped} onClose={() => { setAdding(false); setDropped(undefined); }} onDone={(n) => { setSelected(n); reload(); }} say={say}
+        <NewContent names={items?.map((item) => item.name) ?? []} dropped={dropped} onClose={() => { setAdding(false); setDropped(undefined); }} onDone={(n) => { setSelected(n); reload(); }} say={say}
           onNext={(name, kind) => { setAdding(false); setCreating({ name, kind }); }} />
       )}
       {creating?.kind === "slide" && (
