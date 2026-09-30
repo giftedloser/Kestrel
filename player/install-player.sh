@@ -25,14 +25,20 @@ while true; do $home/kestrel-player; sleep 2; done
 EOF
 chown "$user:$user" "$home/kiosk.sh"; chmod 755 "$home/kiosk.sh"
 
-# Player config. Only the desktop user can read it.
+# Player config. Only the desktop user can read it. Running again without a hub address or token
+# keeps the one already there; with them, the new file replaces the old one in a single step.
 install -d -m 755 /etc/kestrel
-: > /etc/kestrel/agent.env
-[ -z "$server" ] || echo "KESTREL_SERVER=$server" >> /etc/kestrel/agent.env
-[ -z "$token" ] || echo "KESTREL_TOKEN=$token" >> /etc/kestrel/agent.env
-if [ -n "$ca" ]; then
-  install -m 644 "$ca" /etc/kestrel/ca.pem
-  echo "KESTREL_CA=/etc/kestrel/ca.pem" >> /etc/kestrel/agent.env
+if [ -n "$server$token$ca" ]; then
+  env_tmp=$(mktemp /etc/kestrel/agent.env.XXXXXX)
+  [ -z "$server" ] || echo "KESTREL_SERVER=$server" >> "$env_tmp"
+  [ -z "$token" ] || echo "KESTREL_TOKEN=$token" >> "$env_tmp"
+  if [ -n "$ca" ]; then
+    install -m 644 "$ca" /etc/kestrel/ca.pem
+    echo "KESTREL_CA=/etc/kestrel/ca.pem" >> "$env_tmp"
+  fi
+  mv -f "$env_tmp" /etc/kestrel/agent.env
+elif [ ! -e /etc/kestrel/agent.env ]; then
+  : > /etc/kestrel/agent.env
 fi
 chmod 600 /etc/kestrel/agent.env
 chown "$user" /etc/kestrel/agent.env

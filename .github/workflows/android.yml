@@ -1,6 +1,12 @@
 name: Android player
 
 # Builds Kestrel Player for Android TV, Fire TV, and Android boxes (arm64 and 32-bit arm).
+# Release builds are signed with one keystore so each APK installs over the last. Repository secrets:
+#   KESTREL_KEYSTORE_BASE64    the .jks keystore, base64-encoded
+#   KESTREL_KEYSTORE_PASSWORD  its password
+#   KESTREL_KEY_ALIAS          the key's alias
+#   KESTREL_KEY_PASSWORD       the key's password
+# Without them the job skips the build with a warning rather than make an APK that can't update.
 on:
   push:
     paths:
@@ -50,13 +56,33 @@ jobs:
           npx tauri android init --ci
           python3 android/patch.py
 
+      - name: Unpack the signing key
+        id: key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KESTREL_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No KESTREL_KEYSTORE_BASE64 secret, so no APK is built. See the top of android.yml."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kestrel.jks"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build the APK
+        if: steps.key.outputs.ready == 'true'
         working-directory: player-app
+        env:
+          KESTREL_KEYSTORE: ${{ runner.temp }}/kestrel.jks
+          KESTREL_KEYSTORE_PASSWORD: ${{ secrets.KESTREL_KEYSTORE_PASSWORD }}
+          KESTREL_KEY_ALIAS: ${{ secrets.KESTREL_KEY_ALIAS }}
+          KESTREL_KEY_PASSWORD: ${{ secrets.KESTREL_KEY_PASSWORD }}
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-          npx tauri android build --ci --apk --debug --target aarch64 armv7
+          npx tauri android build --ci --apk --target aarch64 armv7
 
       - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.ready == 'true'
         with:
           name: kestrel-player-android
           path: player-app/gen/android/app/build/outputs/apk/**/*.apk
