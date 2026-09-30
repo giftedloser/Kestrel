@@ -163,6 +163,13 @@ try:
     assert call("/api/edit", {"host": "grill-menu-1", "settings": {"zoom": 200}})[0] == 400
     slot = {"days": [0, 1, 2, 3, 4], "start": "06:00", "end": "11:00", "content": "sunrise-cafe/main"}
     assert call("/api/edit", {"host": "grill-menu-1", "schedule": [slot]})[0] == 200
+    library = {i["name"]: i for i in call("/api/library")[1]["items"]}
+    assert library["sunrise-cafe/main"]["used_by"] == ["grill-menu-1"], "schedule references count as usage"
+    assert call("/api/content/delete", {"name": "sunrise-cafe/main"})[0] == 400, "scheduled content cannot be deleted"
+    scheduled_file = CONTENT / "sunrise-cafe/main/index.html"
+    scheduled_file.rename(scheduled_file.with_suffix(".txt"))
+    assert call("/api/push", {"host": "grill-menu-1"})[0] == 400, "unshowable scheduled content cannot publish"
+    scheduled_file.with_suffix(".txt").rename(scheduled_file)
     assert call("/api/edit", {"host": "grill-menu-1", "schedule": [dict(slot, days=[])]})[0] == 400
     assert call("/api/edit", {"host": "grill-menu-1", "schedule": [dict(slot, start="25:00")]})[0] == 400
     assert call("/api/edit", {"host": "grill-menu-1", "schedule": [dict(slot, content="nope")]})[0] == 400

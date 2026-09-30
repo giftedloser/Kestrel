@@ -513,6 +513,9 @@ impl Hub {
 
     /// Zips a content folder into releases/. Same files give the same id, so re-pushing is a no-op.
     fn snapshot(&self, name: &str) -> Res<String> {
+        if !valid_name(name) || !is_content(&self.content().join(name)) {
+            return Err(format!("Content {name:?} is missing or has nothing to show."));
+        }
         let files = walk(&self.content().join(name));
         let mut h = Sha256::new();
         for (rel, path) in &files {
@@ -551,7 +554,11 @@ impl Hub {
     fn library(&self, state: &Value) -> Value {
         let mut used: Map<String, Value> = Map::new();
         for (h, p) in state["players"].as_object().into_iter().flatten() {
-            if let Some(c) = p["content"].as_str() {
+            let mut contents: Vec<&str> = p["content"].as_str().into_iter().collect();
+            contents.extend(p["schedule"].as_array().into_iter().flatten().filter_map(|slot| slot["content"].as_str()));
+            contents.sort_unstable();
+            contents.dedup();
+            for c in contents {
                 used.entry(c).or_insert(json!([])).as_array_mut().unwrap().push(json!(h));
             }
         }
@@ -629,7 +636,7 @@ impl Hub {
         if !names.iter().any(|n| n == name) {
             return Err(format!("unknown content {name:?}"));
         }
-        let users: Vec<&String> = state["players"].as_object().into_iter().flatten().filter(|(_, p)| p["content"] == name).map(|(h, _)| h).collect();
+        let users: Vec<&String> = state["players"].as_object().into_iter().flatten().filter(|(_, p)| p["content"] == name || p["schedule"].as_array().into_iter().flatten().any(|slot| slot["content"] == name)).map(|(h, _)| h).collect();
         if !users.is_empty() {
             return Err(format!("{name} is on {}. Push other content to those screens first.", users.iter().map(|h| h.as_str()).collect::<Vec<_>>().join(", ")));
         }
