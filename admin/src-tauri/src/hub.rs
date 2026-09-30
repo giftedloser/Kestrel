@@ -5,7 +5,7 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Write, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,10 +22,75 @@ const MAX_FAILURES: u32 = 10; // wrong passwords or tokens from one address befo
 const LOCKOUT_SECS: f64 = 300.0;
 const MAX_CONNECTIONS: usize = 256; // requests served at once; more get a busy reply. Downloads stream, so each one is cheap.
 const STREAM_FILE: &str = "x-kestrel/file"; // route() reply type meaning "stream the file at this path"
+const STREAM_ZIP: &str = "x-kestrel/zip";
 const WRITE_EVERY: f64 = 30.0; // check-ins and screenshots write state.json at most this often
 const KEEP_UNUSED_RELEASES: f64 = 86400.0; // snapshots no screen uses are deleted after a day
 
 type Res<T> = Result<T, String>;
+
+fn file_reply(path: PathBuf, ctype: &str) -> std::io::Result<(u16, &'static str, Vec<u8>)> {
+    let f = fs::File::open(&path)?;
+    if !f.metadata()?.is_file() { return Err(std::io::Error::other("not a file")) }
+    Ok((200, STREAM_FILE, json!({"path":path,"ctype":ctype}).to_string().into_bytes()))
+}
+
+// A single byte range, including suffix/open-ended forms. Invalid or multiple ranges are refused.
+fn byte_range(range: Option<&str>, size: u64) -> Result<(u64,u64,bool), ()> {
+    let Some(range) = range else { return Ok((0,size,false)) };
+    let (start,end) = range.strip_prefix("bytes=").ok_or(())?.split_once('-').ok_or(())?;
+    if size == 0 { return Err(()) }
+    let (start,end) = if start.is_empty() {
+        let suffix: u64 = end.parse().map_err(|_| ())?;
+        if suffix == 0 { return Err(()) }
+        (size.saturating_sub(suffix),size-1)
+    } else {
+        let start: u64 = start.parse().map_err(|_| ())?;
+        let end = if end.is_empty() { size-1 } else { end.parse::<u64>().map_err(|_| ())?.min(size-1) };
+        if start >= size || end < start { return Err(()) }
+        (start,end)
+    };
+    Ok((start,end-start+1,true))
+}
+
+fn stream_response(body: &[u8], zipped: bool, range: Option<&str>) -> std::io::Result<tiny_http::Response<Box<dyn Read + Send>>> {
+    let desc: Value = serde_json::from_slice(body)?;
+    let path = s(&desc["path"]);
+    let mut file = fs::File::open(&path)?;
+    let (size, offset, compressed, method) = if zipped {
+        let mut archive = zip::ZipArchive::new(file)?;
+        let entry = archive.by_name(&s(&desc["entry"])).map_err(|e| match e {
+            zip::result::ZipError::FileNotFound => std::io::Error::new(std::io::ErrorKind::NotFound,e),
+            _ => std::io::Error::other(e),
+        })?;
+        if entry.is_dir() { return Err(std::io::Error::new(std::io::ErrorKind::NotFound,"not a file")) }
+        let data = (entry.size(),entry.data_start(),entry.compressed_size(),entry.compression());
+        drop(entry); drop(archive);
+        file = fs::File::open(&path)?;
+        data
+    } else { (file.metadata()?.len(),0,0,zip::CompressionMethod::Stored) };
+    let Ok((start,len,partial)) = byte_range(range,size) else {
+        return Ok(tiny_http::Response::from_data(Vec::new()).with_status_code(416)
+            .with_header(tiny_http::Header::from_bytes("Content-Range",format!("bytes */{size}")).unwrap())
+            .with_header(tiny_http::Header::from_bytes("Accept-Ranges","bytes").unwrap()).boxed());
+    };
+    let reader: Box<dyn Read + Send> = match method {
+        zip::CompressionMethod::Stored => { file.seek(SeekFrom::Start(offset+start))?; Box::new(file.take(len)) },
+        zip::CompressionMethod::Deflated => {
+            file.seek(SeekFrom::Start(offset))?;
+            let mut reader = flate2::read::DeflateDecoder::new(file.take(compressed));
+            // Older compressed releases remain readable without loading the entry into memory.
+            let skipped = std::io::copy(&mut reader.by_ref().take(start), &mut std::io::sink())?;
+            if skipped != start { return Err(std::io::Error::other("truncated ZIP entry")) }
+            Box::new(reader.take(len))
+        },
+        _ => return Err(std::io::Error::other("unsupported ZIP compression")),
+    };
+    let mut res = tiny_http::Response::new(tiny_http::StatusCode(if partial {206} else {200}), vec![], reader, Some(len as usize), None)
+        .with_header(tiny_http::Header::from_bytes("Content-Type",s(&desc["ctype"])).unwrap())
+        .with_header(tiny_http::Header::from_bytes("Accept-Ranges","bytes").unwrap());
+    if partial { res.add_header(tiny_http::Header::from_bytes("Content-Range",format!("bytes {start}-{}/{size}",start+len-1)).unwrap()); }
+    Ok(res)
+}
 
 fn defaults() -> Value {
     json!({ "fit": "fit", "rotate": 0, "loop": true, "interval": 10, "resolution": "1920x1080", "zoom": 100 })
@@ -498,11 +563,10 @@ impl Hub {
                 let p = &state["players"][&host];
                 let allowed = p["release"].as_str() == Some(*release) || p["schedule"].as_array().into_iter().flatten().any(|r| r["release"].as_str() == Some(*release));
                 let Ok(rel) = safe_rel(&decode_path(file)) else { return Some(not_found()) };
-                match Some(()).filter(|_| allowed && valid_release(release)).and_then(|_| self.zip_file(release, &rel)) {
-                    // Release ids are content hashes, so these files never change and the browser can keep them.
-                    Some(body) => Some(Reply { status: 200, ctype: mime(&rel), body, headers: vec![("Cache-Control", "public, max-age=31536000, immutable".into())] }),
-                    None => Some(not_found()),
-                }
+                if !allowed || !valid_release(release) { return Some(not_found()) }
+                Some(Reply { status: 200, ctype: STREAM_ZIP,
+                    body: json!({"path": self.data.join("releases").join(format!("{release}.zip")), "entry":rel, "ctype":mime(&rel)}).to_string().into_bytes(),
+                    headers: vec![("Cache-Control", "public, max-age=31536000, immutable".into())] })
             }
             _ => Some(not_found()),
         }
@@ -596,8 +660,10 @@ impl Hub {
             let tmp = out.with_extension("tmp");
             let file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
             let mut zip = zip::ZipWriter::new(file);
-            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             for (rel, path) in &files {
+                // Already compressed videos need direct seeking for inexpensive Range requests.
+                let method = if matches!(rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "mp4" | "webm") { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+                let opts = zip::write::SimpleFileOptions::default().compression_method(method);
                 zip.start_file(rel.as_str(), opts).map_err(|e| e.to_string())?;
                 std::io::copy(&mut fs::File::open(path).map_err(|e| e.to_string())?, &mut zip).map_err(|e| e.to_string())?;
             }
@@ -970,11 +1036,20 @@ impl Hub {
         if status >= 400 || !routine {
             log(&self.data, &format!("{} {path} {status}", req.method()));
         }
-        if ctype == STREAM_FILE {
-            let res = match fs::File::open(String::from_utf8_lossy(&body).as_ref()) {
-                Ok(f) => tiny_http::Response::from_file(f).with_header(tiny_http::Header::from_bytes("Content-Type", "application/zip").unwrap()).boxed(),
-                Err(_) => tiny_http::Response::from_string("not found").with_status_code(404).boxed(),
+        if ctype == STREAM_FILE || ctype == STREAM_ZIP {
+            let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str());
+            let mut res = match stream_response(&body, ctype == STREAM_ZIP, range) {
+                Ok(res) => res,
+                Err(e) => tiny_http::Response::from_string(if e.kind() == std::io::ErrorKind::NotFound {"not found"} else {"file read failed"})
+                    .with_status_code(if e.kind() == std::io::ErrorKind::NotFound {404} else {500}).boxed(),
             };
+            for (k,v) in headers { res.add_header(tiny_http::Header::from_bytes(k,v).unwrap()); }
+            res.add_header(tiny_http::Header::from_bytes("X-Kestrel-Hub", env!("CARGO_PKG_VERSION")).unwrap());
+            res.add_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+            if path.starts_with("/preview/") {
+                res.add_header(tiny_http::Header::from_bytes("Content-Security-Policy", "sandbox allow-scripts").unwrap());
+                res.add_header(tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap());
+            }
             let _ = req.respond(res);
             return;
         }
@@ -1056,8 +1131,8 @@ impl Hub {
             ("GET", "/api/content/file") if admin => {
                 let (name, file) = (q("name"), q("path"));
                 match safe_rel(&file) {
-                    Ok(rel) if valid_name(&name) => match fs::read(self.content().join(&name).join(&rel)) {
-                        Ok(bytes) => (200, mime(&rel), bytes),
+                    Ok(rel) if valid_name(&name) => match file_reply(self.content().join(&name).join(&rel), mime(&rel)) {
+                        Ok(reply) => reply,
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => not_found("no such file"),
                         Err(e) => (500, "application/json", json!({"error": format!("Can't read {name}/{rel}: {e}")}).to_string().into_bytes()),
                     },
@@ -1085,8 +1160,8 @@ impl Hub {
                 let (name, rel) = (path_part(name), path_part(rel));
                 let rel = if rel.is_empty() || rel.ends_with('/') { format!("{rel}index.html") } else { rel };
                 match safe_rel(&rel) {
-                    Ok(rel) if valid_name(&name) => match fs::read(self.content().join(&name).join(&rel)) {
-                        Ok(bytes) => (200, mime(&rel), bytes),
+                    Ok(rel) if valid_name(&name) => match file_reply(self.content().join(&name).join(&rel), mime(&rel)) {
+                        Ok(reply) => reply,
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => not_found("no such file"),
                         Err(e) => (500, "application/json", json!({"error": format!("Can't read {name}/{rel}: {e}")}).to_string().into_bytes()),
                     },
@@ -1105,7 +1180,7 @@ impl Hub {
                 let rid = &p[10..p.len() - 4];
                 let f = self.data.join("releases").join(format!("{rid}.zip"));
                 // Streamed from disk: 50 screens downloading a big playlist at once shouldn't each hold a copy in memory.
-                if valid_release(rid) && f.is_file() { (200, STREAM_FILE, f.to_string_lossy().into_owned().into_bytes()) } else { not_found("no such release") }
+                if valid_release(rid) && f.is_file() { (200, STREAM_FILE, json!({"path":f,"ctype":"application/zip"}).to_string().into_bytes()) } else { not_found("no such release") }
             }
             ("POST", "/api/checkin") => {
                 if !player {
