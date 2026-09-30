@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { demoParam, pageUrl, preview } from "./hub";
+import { demoParam, pageUrl, preview, releasePreview, watchPreviews } from "./hub";
 
 const days = (s: number) => {
   const d = Math.round(s / 86400);
@@ -22,7 +22,7 @@ export function ConfirmButton({ className = "btn", label, confirm, onConfirm, di
     return () => clearTimeout(t);
   }, [armed]);
   return (
-    <button className={`${className} ${armed ? "armed" : ""}`} disabled={disabled} title={title} aria-label={armed ? undefined : ariaLabel} onClick={() => (armed ? (setArmed(false), onConfirm()) : setArmed(true))}>
+    <button type="button" className={`${className} ${armed ? "armed" : ""}`} disabled={disabled} title={title} aria-label={armed ? undefined : ariaLabel} onClick={() => (armed ? (setArmed(false), onConfirm()) : setArmed(true))}>
       {armed ? confirm : label}
     </button>
   );
@@ -43,7 +43,7 @@ export function Seg<T extends string | number>({ label, value, options, onChange
           (e.currentTarget.children[i] as HTMLElement).focus();
         }}>
         {options.map(([v, text]) => (
-          <button key={String(v)} role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} onClick={() => onChange(v)}>
+          <button type="button" key={String(v)} role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} onClick={() => onChange(v)}>
             {text}
           </button>
         ))}
@@ -125,16 +125,27 @@ export function ContextMenu({ at, onClose }: { at: MenuAt; onClose: () => void }
   );
 }
 
+/** Refresh mounted consumers after any edit to this content. */
+export function usePreviewRevision(name?: string) {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => name ? watchPreviews(name, () => setRevision((n) => n + 1)) : undefined, [name]);
+  return revision;
+}
+
 /** A thumbnail of a library file, loaded through the app. */
 export function Thumb({ name, file, className = "", play }: { name: string; file: string; className?: string; play?: boolean }) {
   const [url, setUrl] = useState("");
+  const revision = usePreviewRevision(name);
   useEffect(() => {
     let live = true;
-    preview(name, file).then((u) => live && setUrl(u)).catch(() => {});
+    setUrl("");
+    const request = preview(name, file);
+    request.then((u) => live && setUrl(u)).catch(() => {});
     return () => {
       live = false;
+      releasePreview(name, file, request);
     };
-  }, [name, file]);
+  }, [name, file, revision]);
   if (!url) return <div className={`thumb ${className}`} />;
   return isVideo(file) ? <video className={`thumb ${className}`} src={url} muted playsInline preload="metadata" autoPlay={play} loop={play} /> : <img className={`thumb ${className}`} src={url} alt="" />;
 }
@@ -145,9 +156,27 @@ export function PagePreview({ name, card }: { name: string; card?: boolean }) {
   const [scale, setScale] = useState(0);
   const [shown, setShown] = useState(!card);
   const [src, setSrc] = useState("");
+  const revision = usePreviewRevision(name);
   useEffect(() => {
-    pageUrl(name).then(setSrc, () => {});
-  }, [name]);
+    let live = true;
+    let current = "";
+    const refresh = () => pageUrl(name).then((url) => { if (live) { current = url; setSrc(url); } }, () => { if (live) setSrc(""); });
+    setSrc("");
+    refresh();
+    // Check without the admin cookie, so an invalid read-only key is detectable.
+    const check = async () => {
+      if (!current || !shown || document.hidden) return;
+      try {
+        const response = await fetch(current, { credentials: "omit", cache: "no-store" });
+        await response.body?.cancel();
+        if (live && response.status === 401) refresh();
+      } catch { /* A disconnected hub is retried on the next check. */ }
+    };
+    const timer = setInterval(check, 60000);
+    const focus = () => refresh();
+    addEventListener("focus", focus);
+    return () => { live = false; clearInterval(timer); removeEventListener("focus", focus); };
+  }, [name, revision, shown]);
   useEffect(() => {
     const el = box.current!;
     const ro = new ResizeObserver(([e]) => setScale(e.contentRect.width / 1920));

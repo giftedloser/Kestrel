@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { blankSlide, ItemThumb, LinkEditor, SlideEditor } from "./Editors";
 import {
-  act, deleteContent, demoParam, forgetPreviews, jsonUpload, library, putContent, readFiles, readJson, removeFile,
+  act, deleteContent, demoParam, forgetPreviews, jsonUpload, library, putContent, readFiles, readJson, removeFile, uploadId,
   type HubState, type Item, type PlaylistPlan, type Slide, type Upload,
 } from "./hub";
 import { ago, ConfirmButton, ContextMenu, isVideo, Modal, PageGlyph, PagePreview, Seg, SheetClose, size, Thumb, type MenuAt, type Say } from "./ui";
@@ -9,24 +9,28 @@ import { ago, ConfirmButton, ContextMenu, isVideo, Modal, PageGlyph, PagePreview
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$/;
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,video/mp4,video/webm,application/pdf,.pdf,.html,.htm,.css,.js,.json,.woff,.woff2,.ttf,.otf";
 const kindLabel = (i: Item) => (i.kind === "page" ? `Web page, ${i.files} files` : `Playlist, ${i.media.length} ${i.media.length === 1 ? "item" : "items"}`);
-const stamp = () => Date.now().toString(36);
+const stamp = uploadId;
 
-/** Reads picked files for upload. PDFs become one image per page, since menus usually arrive as PDFs. */
-async function prepareFiles(list: File[], folder: boolean): Promise<Upload[]> {
-  const files = [...list];
-  const pdfs = files.filter((f) => /\.pdf$/i.test(f.name));
-  const rest = files.filter((f) => !/\.pdf$/i.test(f.name));
-  const out: Upload[] = [];
-  if (rest.length) {
-    out.push(...(await readFiles(rest, folder)));
+/** Page folders retain their paths and PDFs; playlist PDFs become images. */
+async function prepareFiles(list: File[], folder: boolean, kind?: "playlist" | "page"): Promise<Upload[]> {
+  if (kind === "page" && !list.some((f) => /\.html?$/i.test(f.name))) return readFiles(list, folder);
+  if (kind !== "playlist" && list.some((f) => /\.html?$/i.test(f.name))) {
+    const out = await readFiles(list, folder);
+    const pages = out.filter((u) => /\.html?$/i.test(u.path));
+    const entries = pages.filter((u) => /^index\.html?$/i.test(u.path));
+    const entry = entries.length === 1 ? entries[0] : pages.length === 1 && !pages[0].path.includes("/") ? pages[0] : null;
+    if (!entry) throw new Error("Choose a page folder with one index.html at its root, or a single HTML entry at its root. Nested-only and ambiguous HTML entries are unsupported.");
+    // Retain the original name as an alias so links to it still work.
+    if (entry.path !== "index.html") out.push({ ...entry, path: "index.html" });
+    return out;
   }
+  if (kind === "playlist" && list.some((f) => /\.html?$/i.test(f.name))) throw new Error("HTML files belong in a web page. Create or replace a web page with its complete folder.");
+  const out = await readFiles(list.filter((f) => !/\.pdf$/i.test(f.name)), folder);
+  const pdfs = list.filter((f) => /\.pdf$/i.test(f.name));
   if (pdfs.length) {
     const { pdfToImages } = await import("./pdf");
-    for (const f of pdfs) out.push(...(await pdfToImages(f)));
+    for (const f of pdfs) out.push(...await pdfToImages(f));
   }
-  // A web page needs an index.html, so a lone HTML file becomes one.
-  const pages = out.filter((u) => /\.html?$/i.test(u.path));
-  if (pages.length === 1 && !out.some((u) => u.path === "index.html")) pages[0].path = "index.html";
   return out;
 }
 
@@ -154,7 +158,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
       const order = [...listed, ...item.media.filter((f) => !listed.some((r) => r.file === f)).map((file) => ({ file }))];
       setSaved(order);
       setRows(order);
-    });
+    }).catch((e) => { if (live) { setSaved(null); setRows([]); say(String(e), true); } });
     return () => {
       live = false;
     };
@@ -173,19 +177,20 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
     try {
       const plan: PlaylistPlan = { items: order.map((r) => (r.seconds ? { file: r.file, seconds: r.seconds } : { file: r.file })) };
       await putContent(item.name, [...extra, jsonUpload("playlist.json", plan)], false);
+      setSaved(order);
+      setRows(order);
       forgetPreviews(item.name);
       say(message);
       reload();
-    } catch (e) {
-      say(String(e), true);
+    } finally {
+      setBusy("");
     }
-    setBusy("");
   }
 
   async function addFiles(list: File[]) {
     setBusy("Uploading…");
     try {
-      const files = await prepareFiles(list, false);
+      const files = await prepareFiles(list, false, "playlist");
       await save(files, [...rows, ...files.map((f) => ({ file: f.path })).filter((f) => !rows.some((r) => r.file === f.file))], `Added ${files.length} ${files.length === 1 ? "item" : "items"} to ${item.name}.`);
     } catch (e) {
       say(String(e), true);
@@ -214,7 +219,13 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
                     <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
                   </button>
                   {/\.slide$/i.test(r.file) && (
-                    <button className="icon-btn" aria-label={`Edit ${r.file}`} title="Edit slide" onClick={async () => setEditing({ file: r.file, slide: { ...blankSlide(), ...((await readJson<Slide>(item.name, r.file)) ?? {}) } })}>
+                    <button className="icon-btn" aria-label={`Edit ${r.file}`} title="Edit slide" onClick={async () => {
+                      try {
+                        const slide = await readJson<Slide>(item.name, r.file);
+                        if (!slide) throw new Error("That slide is missing. Reload the library before editing.");
+                        setEditing({ file: r.file, slide: { ...blankSlide(), ...slide } });
+                      } catch (e) { say(String(e), true); }
+                    }}>
                       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 20h4L18.5 9.5a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
                     </button>
                   )}
@@ -251,7 +262,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
             <button className="btn" onClick={() => setAdding("link")}>Add link</button>
           </div>
           <p className="hint">Drag files onto the list to add them.</p>
-          <button className="btn primary" disabled={!dirty || badSeconds} onClick={() => save()}>Save order and timing</button>
+          <button className="btn primary" disabled={saved === null || !dirty || badSeconds} onClick={() => save().catch((e) => say(String(e), true))}>Save order and timing</button>
         </>
       )}
       {editing && (
@@ -266,15 +277,15 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
       {adding === "slide" && (
         <SlideEditor name={item.name} onClose={() => setAdding(null)} onSave={async (slide, files) => {
           const file = `slide-${stamp()}.slide`;
-          setAdding(null);
           await save([...files, jsonUpload(file, slide)], [...rows, { file }], "Slide added. Push it to screens to show it.");
+          setAdding(null);
         }} />
       )}
       {adding === "link" && (
         <LinkEditor onClose={() => setAdding(null)} onSave={async (url) => {
           const file = `link-${stamp()}.link`;
-          setAdding(null);
           await save([jsonUpload(file, { url })], [...rows, { file, seconds: 30 }], "Link added. Push it to screens to show it.");
+          setAdding(null);
         }} />
       )}
     </>
@@ -333,7 +344,7 @@ function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose, onPrevie
   async function upload(list: File[], folder: boolean, replace: boolean) {
     setBusy(replace ? "Replacing…" : "Uploading…");
     try {
-      await putContent(item.name, await prepareFiles(list, folder), replace);
+      await putContent(item.name, await prepareFiles(list, folder, replace ? undefined : item.kind), replace);
       forgetPreviews(item.name);
       say(`${replace ? "Replaced" : "Updated"} ${item.name}. Push it to screens to show the change.`);
       reload();
