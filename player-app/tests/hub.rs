@@ -54,6 +54,7 @@ fn push_update_rollback_reload() {
             .env("KESTREL_TOKEN", "tok")
             .env("KESTREL_PORT", port.to_string())
             .env("KESTREL_LOOPBACK", "1")
+            .env("KESTREL_LOOPBACK", "1")
             .spawn()
             .expect("build the admin app first: cargo build in admin/src-tauri"),
     );
@@ -269,4 +270,49 @@ fn slide_assets_do_not_become_automatic_slides() {
     std::fs::write(dir.join("playlist.json"), r#"{"items":[{"file":"logo.png"},{"file":"legacy.slide"}]}"#).unwrap();
     assert_eq!(kestrel_player::items(&dir)[0]["file"], "logo.png", "explicit standalone images remain playable");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn loopback_media_streams_ranges() {
+    let home = std::env::temp_dir().join(format!("kestrel-range-test-{}", std::process::id()));
+    let release = home.join("releases/video-aaaaaaaaaaaa");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(home.join("current"), "video-aaaaaaaaaaaa").unwrap();
+    let bytes: Vec<u8> = (0..131_073).map(|n| (n % 251) as u8).collect();
+    std::fs::write(release.join("movie+.mp4"), &bytes).unwrap();
+    std::fs::write(release.join("empty.mp4"), []).unwrap();
+    std::fs::write(release.join("index.html"), "<!doctype html><head></head><button>Play</button>").unwrap();
+    let port = kestrel_player::serve_pages(home.clone(), "range-test".into()).unwrap();
+    let client = reqwest::blocking::Client::new();
+    let url = format!("http://127.0.0.1:{port}/movie%2B.mp4");
+    let full = client.get(&url).send().unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(full.headers()["accept-ranges"], "bytes");
+    assert_eq!(full.bytes().unwrap().as_ref(), bytes.as_slice());
+    for (range, start, end) in [("bytes=10-19", 10, 19), ("bytes=131070-", 131070, 131072), ("bytes=-3", 131070, 131072), ("bytes=131070-999999", 131070, 131072)] {
+        let response = client.get(&url).header("Range", range).send().unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["content-range"], format!("bytes {start}-{end}/131073"));
+        assert_eq!(response.bytes().unwrap().as_ref(), &bytes[start..=end]);
+    }
+    for range in ["bytes=131073-", "bytes=20-10", "bytes=-0"] {
+        let response = client.get(&url).header("Range", range).send().unwrap();
+        assert_eq!(response.status(), 416);
+        assert_eq!(response.headers()["content-range"], "bytes */131073");
+        assert!(response.bytes().unwrap().is_empty());
+    }
+    let head = client.head(&url).header("Range", "bytes=10-19").send().unwrap();
+    assert_eq!(head.status(), 200, "HEAD ignores Range");
+    assert_eq!(head.headers()["content-length"], "131073");
+    assert!(head.bytes().unwrap().is_empty());
+    let empty = client.get(format!("http://127.0.0.1:{port}/empty.mp4")).header("Range", "bytes=0-").send().unwrap();
+    assert_eq!(empty.status(), 416);
+    assert_eq!(empty.headers()["content-range"], "bytes */0");
+    assert_eq!(client.get(&url).header("Range", "bytes=0-1,3-4").send().unwrap().status(), 200);
+    assert_eq!(client.get(format!("http://127.0.0.1:{port}/%2e%2e%5cstate.json")).send().unwrap().status(), 403);
+    let html = client.get(format!("http://127.0.0.1:{port}/index.html")).send().unwrap().text().unwrap();
+    assert!(html.contains("parent.postMessage") && html.contains("<button>Play</button>"), "HTML retains controls and the key helper");
+    let stage = String::from_utf8(kestrel_player::serve(&home, "range-test", "/__kestrel").2).unwrap();
+    assert!(stage.contains("M.base || M.pages || '/'"), "native playlists use the streaming origin");
+    std::fs::remove_dir_all(home).unwrap();
 }
