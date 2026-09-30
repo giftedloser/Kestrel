@@ -301,19 +301,21 @@ function slideEl(d) {
 
 // Player boxes show web links in their own window, since many sites refuse to load in a frame.
 // The panel and emergency messages hide it; a frame is the fallback (Android and the web player).
-let linkUp = false;
+let linkRequest = Date.now() * 1000;
 function linkWindow(url) {
-  if (!T || M.web || $('alert') || document.body.classList.contains('panel-open')) return Promise.reject();
-  return T.invoke('show_link', { url }).then(() => { linkUp = true; });
+  if (!T || M.web || M.alert || $('alert') || document.body.classList.contains('panel-open')) return Promise.reject();
+  const request = ++linkRequest;
+  return T.invoke('show_link', { url, request });
 }
 function hideLink() {
-  if (linkUp) T.invoke('hide_link').catch(() => {});
-  linkUp = false;
+  if (T && !M.web) T.invoke('hide_link', { request: ++linkRequest }).catch(() => {});
 }
-if (T && !M.web) T.invoke('hide_link').catch(() => {}); // a reload starts with no link window
+hideLink(); // invalidate completions from the previous page, even while a window is being created
 
 function showItem() {
   clearTimeout(timer);
+  clearInterval(ticking); ticking = 0;
+  hideLink();
   const it = ITEMS[i], many = ITEMS.length > 1;
   if (it.kind !== 'link') hideLink();
   const wait = () => many && (timer = setTimeout(next, (it.seconds || S.interval) * 1000));
@@ -443,7 +445,7 @@ function toggle(open = !document.body.classList.contains('panel-open')) {
     document.activeElement?.blur();
     if (M.pages && M.kind === 'page') stage.querySelector('iframe')?.focus(); // back to the page's own controls
     const it = M.kind === 'playlist' && ITEMS[i];
-    if (it?.kind === 'link' && /^https?:\/\//i.test(String(it.data?.url))) linkWindow(String(it.data.url)).catch(() => {});
+    if (!M.alert && it?.kind === 'link' && /^https?:\/\//i.test(String(it.data?.url))) linkWindow(String(it.data.url)).catch(() => {});
   }
 }
 
