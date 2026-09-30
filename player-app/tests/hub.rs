@@ -112,6 +112,10 @@ fn push_update_rollback_reload() {
 
     // a playlist: images only, no index.html
     let specials = tmp.join("hub/content/blue-spruce/specials");
+    // Failed extraction folders are never rollback candidates or retention slots.
+    for n in 0..5 {
+        std::fs::create_dir_all(home.join("releases").join(format!("junk-{n}.partial"))).unwrap();
+    }
     std::fs::create_dir_all(&specials).unwrap();
     std::fs::write(specials.join("02-pie.png"), "pie").unwrap();
     std::fs::write(specials.join("01-soup.jpg"), "soup").unwrap();
@@ -145,6 +149,83 @@ fn push_update_rollback_reload() {
     assert!(check_in_once(&cfg).is_err());
     assert_eq!(page(&home), "lunch v1");
     assert!(current(&home).is_some());
+
+    // The runtime polls controls separately from its download worker. A stalled transfer must
+    // neither prevent a later alert/clear nor stop a local schedule from clearing its assignment.
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex, mpsc};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = cfg;
+    cfg.server = format!("http://{}", listener.local_addr().unwrap());
+    let cfg = Arc::new(cfg);
+    let last_good = current(&home).unwrap();
+    let wanted = Arc::new(Mutex::new(serde_json::json!({
+        "release": "slow-bbbbbbbbbbbb", "schedule": [], "settings": settings,
+        "reload": 1, "shot": 0, "alert": null
+    })));
+    let server_want = wanted.clone();
+    let (started, blocked) = mpsc::channel();
+    let (finish, finishing) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut finishing = Some(finishing);
+        let mut transfer = None;
+        for _ in 0..4 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut bytes = [0; 8192];
+            let n = conn.read(&mut bytes).unwrap();
+            if String::from_utf8_lossy(&bytes[..n]).starts_with("GET ") {
+                let wait = finishing.take().unwrap();
+                let started = started.clone();
+                transfer = Some(std::thread::spawn(move || {
+                    conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 22\r\nConnection: close\r\n\r\n").unwrap();
+                    started.send(()).unwrap();
+                    wait.recv().unwrap();
+                    // Valid empty ZIP fails the showability check after creating .partial.
+                    conn.write_all(b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00").unwrap();
+                }));
+            } else {
+                let body = server_want.lock().unwrap().to_string();
+                write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        }
+        transfer.unwrap().join().unwrap();
+    });
+    let transfer_cfg = cfg.clone();
+    let transfer = std::thread::spawn(move || check_in_once(&transfer_cfg));
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    wanted.lock().unwrap()["alert"] = serde_json::json!({"id": "slow-alert", "title": "Transfer alert"});
+    wanted.lock().unwrap()["settings"]["rotate"] = serde_json::json!(180);
+    wanted.lock().unwrap()["reload"] = serde_json::json!(2);
+    let start = std::time::Instant::now();
+    assert!(kestrel_player::check_in_controls(&cfg).unwrap().0.reload);
+    assert!(start.elapsed() < Duration::from_secs(2), "controls do not wait for the slow download");
+    assert!(stage(&home).contains("Transfer alert") && stage(&home).contains(r#""rotate":180"#));
+    assert_eq!(page(&home), "lunch v1", "failed new assignment preserves last good playback");
+    // An installed local slot still operates while the main release is being transferred.
+    use chrono::Datelike;
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("state.json")).unwrap()).unwrap();
+    let scheduled = std::fs::read_dir(home.join("releases")).unwrap().flatten()
+        .find(|e| e.path().join("01-soup.jpg").is_file()).unwrap().file_name().to_string_lossy().into_owned();
+    state["schedule"] = serde_json::json!([{"days": [chrono::Local::now().weekday().num_days_from_monday()], "start": "00:00", "end": "00:00", "release": scheduled}]);
+    state["release"] = serde_json::Value::Null;
+    std::fs::write(home.join("state.json"), state.to_string()).unwrap();
+    assert!(kestrel_player::apply_schedule(&home), "local slot selects installed content during transfer");
+    assert_eq!(current(&home).as_deref(), Some(scheduled.as_str()));
+    state["schedule"] = serde_json::json!([]);
+    std::fs::write(home.join("state.json"), state.to_string()).unwrap();
+    assert!(kestrel_player::apply_schedule(&home));
+    assert!(current(&home).is_none(), "no assignment shows waiting");
+    assert!(stage(&home).contains(r#""kind":"none""#));
+    std::fs::write(home.join("current"), &last_good).unwrap();
+    wanted.lock().unwrap()["alert"] = serde_json::Value::Null;
+    assert!(kestrel_player::check_in_controls(&cfg).unwrap().0.reload);
+    assert!(!stage(&home).contains("Transfer alert"));
+    finish.send(()).unwrap();
+    assert!(transfer.join().unwrap().is_err());
+    server.join().unwrap();
+    assert_eq!(page(&home), "lunch v1");
+    assert!(!home.join("releases/slow-bbbbbbbbbbbb.download").exists());
+    assert!(!home.join("releases/slow-bbbbbbbbbbbb.partial").exists());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

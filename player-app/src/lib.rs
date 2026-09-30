@@ -142,45 +142,51 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
     fs::create_dir_all(&releases).map_err(|e| e.to_string())?;
     let dest = releases.join(rid);
     if !dest.is_dir() {
-        let mut res = cfg
-            .client
-            .get(format!("{}/releases/{rid}.zip", cfg.server))
-            .header("X-Kestrel-Token", &cfg.token)
-            // Big playlists over busy Wi-Fi take a while; the client's 20s limit is for check-ins.
-            .timeout(Duration::from_secs(1800))
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| e.to_string())?;
-        // Download to disk, not memory: a video playlist can be bigger than a Fire TV Stick's free RAM.
         let download = releases.join(format!("{rid}.download"));
-        let mut file = fs::File::create(&download).map_err(|e| e.to_string())?;
-        res.copy_to(&mut file).map_err(|e| e.to_string())?;
-        drop(file);
-        let opened = fs::File::open(&download).map_err(|e| e.to_string());
-        let mut zip = opened.and_then(|f| zip::ZipArchive::new(f).map_err(|e| e.to_string()))?;
         let tmp = releases.join(format!("{rid}.partial"));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        for i in 0..zip.len() {
-            let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
-            let rel = f.enclosed_name().ok_or_else(|| format!("unsafe path in release: {}", f.name()))?;
-            let out = tmp.join(rel);
-            if f.is_dir() {
-                fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-                continue;
+        let result = (|| {
+            let mut res = cfg
+                .client
+                .get(format!("{}/releases/{rid}.zip", cfg.server))
+                .header("X-Kestrel-Token", &cfg.token)
+                // Big playlists over busy Wi-Fi take a while; the client's 20s limit is for check-ins.
+                .timeout(Duration::from_secs(1800))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| e.to_string())?;
+            // Download to disk, not memory: a video playlist can be bigger than a Fire TV Stick's free RAM.
+            let mut file = fs::File::create(&download).map_err(|e| e.to_string())?;
+            res.copy_to(&mut file).map_err(|e| e.to_string())?;
+            drop(file);
+            let opened = fs::File::open(&download).map_err(|e| e.to_string());
+            let mut zip = opened.and_then(|f| zip::ZipArchive::new(f).map_err(|e| e.to_string()))?;
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+            for i in 0..zip.len() {
+                let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+                let rel = f.enclosed_name().ok_or_else(|| format!("unsafe path in release: {}", f.name()))?;
+                let out = tmp.join(rel);
+                if f.is_dir() {
+                    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                    continue;
+                }
+                if let Some(parent) = out.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::io::copy(&mut f, &mut fs::File::create(&out).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             }
-            if let Some(parent) = out.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            drop(zip);
+            let _ = fs::remove_file(&download);
+            if kind(&tmp) == "none" {
+                return Err(format!("release {rid} has nothing to show"));
             }
-            std::io::copy(&mut f, &mut fs::File::create(&out).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        }
-        drop(zip);
+            let _ = fs::remove_dir_all(&dest);
+            fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
         let _ = fs::remove_file(&download);
-        if kind(&tmp) == "none" {
-            return Err(format!("release {rid} has nothing to show"));
-        }
-        let _ = fs::remove_dir_all(&dest);
-        fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&tmp);
+        result?;
     }
     Ok(())
 }
@@ -204,7 +210,7 @@ fn prune(home: &Path, keep: &[String]) {
     let Ok(entries) = fs::read_dir(home.join("releases")) else { return };
     let mut old: Vec<_> = entries
         .flatten()
-        .filter(|e| e.path().is_dir() && !keep.iter().any(|k| e.file_name() == k.as_str()))
+        .filter(|e| e.path().is_dir() && valid_release(&e.file_name().to_string_lossy()) && !keep.iter().any(|k| e.file_name() == k.as_str()))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     old.sort_by(|a, b| b.0.cmp(&a.0));
@@ -243,6 +249,10 @@ pub fn apply_schedule(home: &Path) -> bool {
     let want = pick(&state["schedule"], state["release"].as_str(), day, &now.format("%H:%M").to_string(), &have);
     match want {
         Some(rid) if current(home).as_deref() != Some(rid.as_str()) => write_atomic(&home.join("current"), &rid).is_ok(),
+        None if pick(&state["schedule"], state["release"].as_str(), day, &now.format("%H:%M").to_string(), &|_| true).is_none() => {
+            // No assignment at this time, rather than an assigned release that failed to download.
+            fs::remove_file(home.join("current")).is_ok()
+        }
         _ => false,
     }
 }
@@ -254,7 +264,7 @@ pub struct Outcome {
 }
 
 /// One check-in with the hub.
-pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
+pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String> {
     fs::create_dir_all(&cfg.home).map_err(|e| e.to_string())?;
     let mut state = read_json(&cfg.home.join("state.json"));
     let overridden = effective_settings(&cfg.home).1;
@@ -273,18 +283,9 @@ pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
         })?;
 
     let mut changed = false;
-    // Download the main release and everything on the schedule before switching to any of it.
-    let mut needed: Vec<String> = want["release"].as_str().into_iter().map(str::to_string).collect();
-    needed.extend(want["schedule"].as_array().into_iter().flatten().filter_map(|s| s["release"].as_str().map(str::to_string)));
-    for rid in &needed {
-        if !valid_release(rid) {
-            return Err(format!("bad release id {rid:?}"));
-        }
-        install(cfg, rid)?;
-    }
-    if want["release"].is_string() {
-        state["release"] = want["release"].clone();
-    }
+    let needed = release_ids(&want);
+    // Desired assignments and controls are saved immediately, independently of transfers.
+    state["release"] = want["release"].clone();
     state["schedule"] = if want["schedule"].is_array() { want["schedule"].clone() } else { json!([]) };
     let shot = want["shot"].as_i64().unwrap_or(0);
     let screenshot = state["shot"].as_i64().is_some_and(|s| s != shot);
@@ -306,10 +307,34 @@ pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
     }
     write_atomic(&cfg.home.join("state.json"), &state.to_string()).map_err(|e| e.to_string())?;
     changed |= apply_schedule(&cfg.home);
-    let mut keep = needed;
+    Ok((Outcome { reload: changed, screenshot }, needed))
+}
+
+fn release_ids(state: &Value) -> Vec<String> {
+    let mut needed: Vec<String> = state["release"].as_str().into_iter().map(str::to_string).collect();
+    needed.extend(state["schedule"].as_array().into_iter().flatten().filter_map(|s| s["release"].as_str().map(str::to_string)));
+    needed.sort();
+    needed.dedup();
+    needed
+}
+
+fn install_needed(cfg: &Config, needed: &[String]) -> Result<(), String> {
+    for rid in needed {
+        if !valid_release(rid) { return Err(format!("bad release id {rid:?}")); }
+        install(cfg, rid)?;
+    }
+    let mut keep = release_ids(&read_json(&cfg.home.join("state.json")));
     keep.extend(current(&cfg.home));
     prune(&cfg.home, &keep);
-    Ok(Outcome { reload: changed, screenshot })
+    Ok(())
+}
+
+/// Synchronous sync for CLI callers and integration tests. The window polls controls separately.
+pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
+    let (mut outcome, needed) = check_in_controls(cfg)?;
+    install_needed(cfg, &needed)?;
+    outcome.reload |= apply_schedule(&cfg.home);
+    Ok(outcome)
 }
 
 /// A small JPEG of what's on the monitor right now.
@@ -597,6 +622,7 @@ pub struct Shared {
     cfg: Mutex<Option<Arc<Config>>>,
     status: Mutex<Status>,
     wake: Mutex<mpsc::Sender<()>>,
+    link_request: Mutex<u64>,
 }
 
 // The commands below shell out (reg, netsh, nmcli) or call the hub. They're async so they run off
@@ -649,7 +675,9 @@ async fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, 
     let path = shared.home.join("config.json");
     let before = fs::read_to_string(&path).ok();
     write_atomic(&path, &saved.to_string()).map_err(|e| e.to_string())?;
-    match Config::load(&shared.home) {
+    // reqwest's blocking client must be constructed outside the async command runtime.
+    let home = shared.home.clone();
+    match tauri::async_runtime::spawn_blocking(move || Config::load(&home)).await.map_err(|e| e.to_string())? {
         Ok(c) => {
             *shared.cfg.lock().unwrap() = Some(Arc::new(c));
             let _ = shared.wake.lock().unwrap().send(());
@@ -705,10 +733,16 @@ fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), String> 
 /// and it has no access to the player's commands.
 // async: creating a window from a plain command deadlocks on Windows.
 #[tauri::command]
-async fn show_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
+async fn show_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>, url: String, request: u64) -> Result<(), String> {
     #[cfg(desktop)]
     {
         use tauri::Manager;
+        {
+            let mut latest = shared.link_request.lock().unwrap();
+            if request < *latest { return Ok(()) }
+            *latest = request;
+            if !read_json(&shared.home.join("state.json"))["alert"].is_null() { return Ok(()) }
+        }
         let parsed: tauri::Url = url.parse().map_err(|_| "Not a web address.".to_string())?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("Only http and https links can be shown.".into());
@@ -716,14 +750,8 @@ async fn show_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
         let main = app.get_webview_window("main").ok_or("no player window")?;
         let (pos, size) = (main.outer_position().map_err(|e| e.to_string())?, main.outer_size().map_err(|e| e.to_string())?);
         let link = match app.get_webview_window("link") {
-            Some(w) => {
-                // Only load when the address changes; showing it again keeps the page as it was.
-                if w.url().ok().as_ref() != Some(&parsed) {
-                    w.navigate(parsed).map_err(|e| e.to_string())?;
-                }
-                w
-            }
-            None => tauri::WebviewWindowBuilder::new(&app, "link", tauri::WebviewUrl::External(parsed))
+            Some(w) => w,
+            None => tauri::WebviewWindowBuilder::new(&app, "link", tauri::WebviewUrl::External(parsed.clone()))
                 .title("Kestrel link")
                 .decorations(false)
                 .always_on_top(true)
@@ -734,6 +762,13 @@ async fn show_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
                 .build()
                 .map_err(|e| e.to_string())?,
         };
+        // A hide/new item can arrive while Windows creates the webview.
+        let latest = shared.link_request.lock().unwrap();
+        if request != *latest || !read_json(&shared.home.join("state.json"))["alert"].is_null() { return Ok(()) }
+        // Only load when the address changes; showing it again keeps the page as it was.
+        if link.url().ok().as_ref() != Some(&parsed) {
+            link.navigate(parsed).map_err(|e| e.to_string())?;
+        }
         link.set_position(pos).map_err(|e| e.to_string())?;
         link.set_size(size).map_err(|e| e.to_string())?;
         link.show().map_err(|e| e.to_string())?;
@@ -742,17 +777,21 @@ async fn show_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
     }
     #[cfg(mobile)]
     {
-        let _ = (app, url);
+        let _ = (app, shared, url, request);
         Err("Links play in the page on this device.".into())
     }
 }
 
 #[tauri::command]
-async fn hide_link(app: tauri::AppHandle) {
+async fn hide_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>, request: u64) -> Result<(), String> {
     use tauri::Manager;
+    let mut latest = shared.link_request.lock().unwrap();
+    if request < *latest { return Ok(()) }
+    *latest = request;
     if let Some(w) = app.get_webview_window("link") {
         let _ = w.hide();
     }
+    Ok(())
 }
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -951,6 +990,7 @@ pub fn run() {
                 status: Mutex::new(Status { ok: false, last: None, message: cfg.as_ref().err().cloned().unwrap_or_else(|| "Starting".into()) }),
                 cfg: Mutex::new(cfg.ok().map(Arc::new)),
                 wake: Mutex::new(wake),
+                link_request: Mutex::new(0),
             });
             let _ = SHARED.set(shared.clone());
             serve_pages(home.clone(), shared.host.clone());
@@ -958,48 +998,60 @@ pub fn run() {
             let sync = shared;
             let window = open_window(app)?;
 
+            // Downloads never block check-ins, alert clearing, or local schedule boundaries.
+            let (downloads, pending) = mpsc::sync_channel::<(Arc<Config>, Vec<String>)>(1);
+            let transfer_sync = sync.clone();
+            std::thread::spawn(move || {
+                while let Ok((cfg, needed)) = pending.recv() {
+                    match install_needed(&cfg, &needed) {
+                        Err(e) => transfer_sync.status.lock().unwrap().message = format!("Download failed: {e}"),
+                        Ok(()) => { let _ = transfer_sync.wake.lock().unwrap().send(()); }
+                    }
+                }
+            });
             let mut last_shot: Option<Instant> = None;
             let mut mode: Option<String> = None;
-            std::thread::spawn(move || loop {
-                let resolution = effective_settings(&sync.home).0["resolution"].as_str().unwrap_or("1920x1080").to_string();
-                if mode.as_deref() != Some(resolution.as_str()) {
-                    set_output_mode(&resolution);
-                    mode = Some(resolution);
-                }
-                let cfg = sync.cfg.lock().unwrap().clone();
-                let interval = cfg.as_ref().map_or(30, |c| c.interval);
-                if let Some(cfg) = cfg {
-                    let result = check_in_once(&cfg);
-                    let mut st = sync.status.lock().unwrap();
-                    st.last = Some(Instant::now());
-                    match result {
-                        Ok(outcome) => {
-                            (st.ok, st.message) = (true, "Connected".into());
-                            drop(st);
-                            if outcome.reload {
-                                let _ = window.eval("location.reload()");
-                            }
-                            // A fresh screenshot every 2 minutes, or right away when the admin app asks.
-                            if outcome.screenshot || last_shot.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
-                                last_shot = Some(Instant::now());
-                                if outcome.reload {
-                                    std::thread::sleep(Duration::from_secs(3)); // let the new content draw first
+            std::thread::spawn(move || {
+                let mut next_check = Instant::now();
+                loop {
+                    if apply_schedule(&sync.home) { let _ = window.eval("location.reload()"); }
+                    let resolution = effective_settings(&sync.home).0["resolution"].as_str().unwrap_or("1920x1080").to_string();
+                    if mode.as_deref() != Some(resolution.as_str()) {
+                        set_output_mode(&resolution);
+                        mode = Some(resolution);
+                    }
+                    if Instant::now() >= next_check {
+                        let cfg = sync.cfg.lock().unwrap().clone();
+                        let interval = cfg.as_ref().map_or(30, |c| c.interval).max(1);
+                        next_check = Instant::now() + Duration::from_secs(interval);
+                        if let Some(cfg) = cfg {
+                            let result = check_in_controls(&cfg);
+                            let mut st = sync.status.lock().unwrap();
+                            st.last = Some(Instant::now());
+                            match result {
+                                Ok((outcome, needed)) => {
+                                    let first_connection = !st.ok;
+                                    (st.ok, st.message) = (true, "Connected".into());
+                                    drop(st);
+                                    if outcome.reload || first_connection { let _ = window.eval("location.reload()"); }
+                                    if needed.iter().any(|r| !cfg.home.join("releases").join(r).is_dir()) {
+                                        let _ = downloads.try_send((cfg.clone(), needed));
+                                    }
+                                    if outcome.screenshot || last_shot.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
+                                        last_shot = Some(Instant::now());
+                                        let shot_cfg = cfg.clone();
+                                        std::thread::spawn(move || {
+                                            if outcome.reload { std::thread::sleep(Duration::from_secs(3)); }
+                                            let _ = send_screenshot(&shot_cfg);
+                                        });
+                                    }
                                 }
-                                let _ = send_screenshot(&cfg);
-                            }
-                        }
-                        Err(e) => {
-                            (st.ok, st.message) = (false, e); // the screen keeps its last good release
-                            drop(st);
-                            if apply_schedule(&sync.home) {
-                                let _ = window.eval("location.reload()"); // schedules keep running offline
+                                Err(e) => { (st.ok, st.message) = (false, e); }
                             }
                         }
                     }
-                } else if apply_schedule(&sync.home) {
-                    let _ = window.eval("location.reload()");
+                    if wakeup.recv_timeout(Duration::from_secs(1)).is_ok() { next_check = Instant::now(); }
                 }
-                let _ = wakeup.recv_timeout(Duration::from_secs(interval));
             });
             Ok(())
         })
