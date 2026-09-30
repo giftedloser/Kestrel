@@ -3,10 +3,12 @@
 Run from player-app/ after `tauri android init`:
   python android/patch.py
 
-- MainActivity: keeps the screen on, hides the system bars, lets muted videos autoplay.
+- MainActivity: keeps the screen on, hides the system bars, lets muted videos autoplay, and maps
+  the remote's Menu, Back, and Select keys.
 - BootReceiver: opens the player when the device starts.
 - Manifest: shows the app in the Android TV and Fire TV launcher (with a banner), works without a
-  touchscreen, allows plain http to a hub on the local network, and listens for boot.
+  touchscreen, allows plain http to a hub on the local network, listens for boot, and asks for
+  "Display over other apps", which lets it open at boot on Android 10 and later.
 - Release signing: signs release builds with the keystore named by KESTREL_KEYSTORE (and
   KESTREL_KEYSTORE_PASSWORD, KESTREL_KEY_ALIAS, KESTREL_KEY_PASSWORD) when it's set.
 
@@ -43,6 +45,10 @@ for name in ["android.software.leanback", "android.hardware.touchscreen"]:
         m = once(r"(<manifest[^>]*>)", rf'\1\n    <uses-feature android:name="{name}" android:required="false" />', m, "<manifest>")
 if "RECEIVE_BOOT_COMPLETED" not in m:
     m = once(r"(<manifest[^>]*>)", r'\1\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />', m, "<manifest>")
+# Android 10+ only lets BootReceiver open the player with this granted. Fire TV and the Signage
+# Stick have no settings screen for it: adb shell appops set com.kestrel.player SYSTEM_ALERT_WINDOW allow
+if "SYSTEM_ALERT_WINDOW" not in m:
+    m = once(r"(<manifest[^>]*>)", r'\1\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />', m, "<manifest>")
 if "android:banner=" not in m:
     m = once(r"<application", '<application\n        android:banner="@drawable/banner"', m, "<application>")
 # Release builds default this to false, which would block a plain-http hub.
