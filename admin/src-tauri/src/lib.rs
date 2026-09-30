@@ -78,8 +78,9 @@ async fn api_bytes(state: tauri::State<'_, State>, path: String) -> Result<tauri
         .basic_auth("admin", Some(&password))
         .send()
         .await
-        .and_then(|r| r.error_for_status())
         .map_err(|e| format!("Can't load that file: {e}"))?;
+    if res.status() == reqwest::StatusCode::NOT_FOUND { return Err("missing".into()); }
+    let res = res.error_for_status().map_err(|e| format!("Can't load that file: {e}"))?;
     Ok(tauri::ipc::Response::new(res.bytes().await.map_err(|e| e.to_string())?.to_vec()))
 }
 
