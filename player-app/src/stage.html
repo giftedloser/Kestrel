@@ -18,7 +18,7 @@
   body:not(.panel-open) { cursor: none; user-select: none; }
   #stage { position: absolute; left: 50%; top: 50%; overflow: hidden; container-type: size; }
   #stage > iframe.link { left: 0; top: 0; width: 100%; height: 100%; transform: none; }
-  #stage > iframe { pointer-events: none; position: absolute; left: 50%; top: 50%; border: 0; background: #fff; transform-origin: center; }
+  #stage > iframe { position: absolute; left: 50%; top: 50%; border: 0; background: #fff; transform-origin: center; }
   #stage > img, #stage > video { position: absolute; inset: 0; width: 100%; height: 100%; }
   .slide { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 3cqmin; padding: 8cqmin 9cqmin;
     background-size: cover; background-position: center; font-family: system-ui, "Segoe UI", sans-serif; }
@@ -220,7 +220,7 @@ if (M.web) {
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const BASE = M.base || '/'; // the web player serves files from the hub, the app from its own disk
+const BASE = M.base || M.pages || '/'; // native loopback streams media; custom protocol remains a fallback
 const fileUrl = (f) => BASE + f.split('/').map(encodeURIComponent).join('/');
 
 // ---------- layout ----------
@@ -377,14 +377,26 @@ if (M.kind === 'page') {
   if (M.pages) {
     // The page keeps the keyboard for its own controls; its helper script passes the player's keys up.
     f.src = M.pages + 'index.html';
-    f.onload = () => document.body.classList.contains('panel-open') || f.focus();
-    addEventListener('message', (e) => {
-      if (e.source === f.contentWindow && e.data?.kestrel === 'key') dispatchEvent(new KeyboardEvent('keydown', { key: String(e.data.key) }));
-    });
   }
   else if (M.web) f.src = fileUrl('index.html');
   else { f.sandbox = 'allow-scripts allow-forms allow-popups'; f.src = fileUrl('index.html'); }
   f.allow = 'autoplay; fullscreen';
+  const forward = (key) => dispatchEvent(new KeyboardEvent('keydown', { key }));
+  addEventListener('message', (e) => {
+    if (e.source === f.contentWindow && e.data?.kestrel === 'key') forward(String(e.data.key));
+  });
+  f.onload = () => {
+    // Web content shares this origin. Native content already has its helper on the loopback origin.
+    if (M.web) {
+      const child = f.contentWindow;
+      child.addEventListener('keydown', (e) => {
+        if (!['o', 'O', 'q', 'Q', 'ContextMenu', 'F1'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+        e.preventDefault(); e.stopImmediatePropagation(); forward(e.key);
+      }, true);
+      child.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopImmediatePropagation(); if (e.button >= 0) forward('ContextMenu'); }, true);
+    }
+    if (!document.body.classList.contains('panel-open')) f.focus();
+  };
   stage.replaceChildren(f);
 } else if (M.kind === 'playlist' && ITEMS.length) {
   showItem();
@@ -419,13 +431,13 @@ addEventListener('keydown', onKey);
 // Web links play in frames. A frame that takes the keyboard would swallow O and the remote's Menu
 // button, so link frames never keep focus. (Web pages on player boxes keep it; see above.)
 addEventListener('blur', () => setTimeout(() => {
-  if (document.activeElement?.matches?.('iframe.link, iframe[sandbox]') && !document.body.classList.contains('panel-open')) {
+  if (document.activeElement?.matches?.('iframe.link') && !document.body.classList.contains('panel-open')) {
     document.activeElement.blur();
     window.focus();
   }
 }, 0));
 addEventListener('pointerdown', touch);
-addEventListener('contextmenu', (e) => { e.preventDefault(); toggle(); }); // right-click opens the options too
+addEventListener('contextmenu', (e) => { e.preventDefault(); if (e.button >= 0) toggle(); }); // keyboard Menu was already handled by keydown
 
 function touch() {
   clearTimeout(idle);
@@ -443,7 +455,7 @@ function toggle(open = !document.body.classList.contains('panel-open')) {
   } else {
     clearTimeout(idle);
     document.activeElement?.blur();
-    if (M.pages && M.kind === 'page') stage.querySelector('iframe')?.focus(); // back to the page's own controls
+    if (M.kind === 'page') stage.querySelector('iframe')?.focus(); // back to the page's own controls
     const it = M.kind === 'playlist' && ITEMS[i];
     if (!M.alert && it?.kind === 'link' && /^https?:\/\//i.test(String(it.data?.url))) linkWindow(String(it.data.url)).catch(() => {});
   }

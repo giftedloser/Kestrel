@@ -536,24 +536,33 @@ pub fn serve(home: &Path, host: &str, url_path: &str) -> (u16, &'static str, Vec
         let m = manifest(home, host).to_string().replace("</", "<\\/");
         return (200, "text/html; charset=utf-8", STAGE.replace("/*MANIFEST*/null", &m).into_bytes());
     }
-    let path = if path.is_empty() { "index.html" } else { path };
-    let decoded = percent_decode(path);
-    // Every part must be a plain name: no empty parts (absolute paths), no "..", no drive letters.
-    if decoded.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':')) {
-        return (403, "text/plain", b"forbidden".to_vec());
-    }
-    let Some(rid) = current(home) else { return (404, "text/plain", b"nothing to show yet".to_vec()) };
-    let root = home.join("releases").join(&rid);
-    let file = root.join(&decoded);
-    // Belt and braces: the resolved file must still sit inside this release.
-    let inside = matches!((root.canonicalize(), file.canonicalize()), (Ok(r), Ok(f)) if f.starts_with(&r));
-    if !inside {
-        return (404, "text/plain", b"not found".to_vec());
-    }
+    let (file, decoded) = match asset_path(home, url_path) {
+        Ok(asset) => asset,
+        Err(status) => return (status, "text/plain", b"not found".to_vec()),
+    };
     match fs::read(&file) {
         Ok(bytes) => (200, mime(&decoded), bytes),
         Err(_) => (404, "text/plain", b"not found".to_vec()),
     }
+}
+
+fn asset_path(home: &Path, url_path: &str) -> Result<(PathBuf, String), u16> {
+    let path = url_path.split(['?', '#']).next().unwrap_or("").trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let decoded = percent_decode(path);
+    // Every part must be a plain name: no empty parts (absolute paths), no "..", no drive letters.
+    if decoded.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':')) {
+        return Err(403);
+    }
+    let Some(rid) = current(home) else { return Err(404) };
+    let root = home.join("releases").join(&rid);
+    let file = root.join(&decoded);
+    // Belt and braces: the resolved file must still sit inside this release.
+    let inside = matches!((root.canonicalize(), file.canonicalize()), (Ok(r), Ok(f)) if f.starts_with(&r) && f.is_file());
+    if !inside {
+        return Err(404);
+    }
+    Ok((file, decoded))
 }
 
 // ---------- options panel: wifi (NetworkManager on the Pi) ----------
@@ -904,10 +913,10 @@ fn relay(url: &str) -> (u16, &'static str, Vec<u8>) {
 /// Web page content is served from its own address, http://127.0.0.1:<port>, rather than the
 /// player's. The page gets a real origin of its own (storage, cookies, normal requests to outside
 /// APIs), and because that origin isn't the player's, it can't reach the player's commands.
-fn serve_pages(home: PathBuf, host: String) {
+pub fn serve_pages(home: PathBuf, host: String) -> Option<u16> {
     use std::io::Write;
-    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else { return };
-    let Ok(addr) = listener.local_addr() else { return };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let addr = listener.local_addr().ok()?;
     let _ = PAGE_PORT.set(addr.port());
     std::thread::spawn(move || {
         for mut conn in listener.incoming().flatten() {
@@ -922,9 +931,24 @@ fn serve_pages(home: PathBuf, host: String) {
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
                 }
-                let line = String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_string();
+                let request = String::from_utf8_lossy(&buf);
+                let line = request.lines().next().unwrap_or("");
                 let mut parts = line.split(' ');
                 let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
+                let range = request.lines().skip(1).find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("range").then_some(value.trim())
+                });
+                // Multiple ranges and other units are unsupported; serve the full representation.
+                let range = range.filter(|r| method == "GET" && r.starts_with("bytes=") && !r.contains(','));
+                if matches!(method, "GET" | "HEAD") && !path.trim_start_matches('/').starts_with("__kestrel") {
+                    if let Ok((file, decoded)) = asset_path(&home, path) {
+                        if !mime(&decoded).starts_with("text/html") {
+                            let _ = stream_asset(&mut conn, &file, mime(&decoded), method == "HEAD", range);
+                            return;
+                        }
+                    }
+                }
                 let (status, ctype, body) = if method != "GET" && method != "HEAD" {
                     (405, "text/plain", b"method not allowed".to_vec())
                 } else if let Some(target) = path.strip_prefix("/__kestrel/relay?url=") {
@@ -944,6 +968,45 @@ fn serve_pages(home: PathBuf, host: String) {
             });
         }
     });
+    Some(addr.port())
+}
+
+fn byte_range(value: &str, size: u64) -> Option<(u64, u64)> {
+    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    if size == 0 { return None }
+    if start.is_empty() {
+        let length = end.parse::<u64>().ok()?.min(size);
+        return (length > 0).then_some((size - length, size - 1));
+    }
+    let start = start.parse::<u64>().ok()?;
+    let end = if end.is_empty() { size - 1 } else { end.parse::<u64>().ok()?.min(size - 1) };
+    (start <= end && start < size).then_some((start, end))
+}
+
+fn stream_asset(conn: &mut std::net::TcpStream, path: &Path, ctype: &str, head: bool, range: Option<&str>) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let (status, start, length, content_range) = match range {
+        Some(value) => match byte_range(value, size) {
+            Some((start, end)) => (206, start, end - start + 1, format!("Content-Range: bytes {start}-{end}/{size}\r\n")),
+            None => (416, 0, 0, format!("Content-Range: bytes */{size}\r\n")),
+        },
+        None => (200, 0, size, String::new()),
+    };
+    let reason = match status { 206 => "Partial Content", 416 => "Range Not Satisfiable", _ => "OK" };
+    write!(conn, "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\n{content_range}Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+    if head || status == 416 { return Ok(()) }
+    file.seek(SeekFrom::Start(start))?;
+    let mut remaining = length;
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let count = file.read(&mut buffer[..remaining.min(64 * 1024) as usize])?;
+        if count == 0 { break }
+        conn.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    Ok(())
 }
 
 fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
@@ -1003,7 +1066,7 @@ pub fn run() {
                 link_request: Mutex::new(0),
             });
             let _ = SHARED.set(shared.clone());
-            serve_pages(home.clone(), shared.host.clone());
+            let _ = serve_pages(home.clone(), shared.host.clone());
             app.manage(shared.clone());
             let sync = shared;
             let window = open_window(app)?;
