@@ -1,16 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.1.2
 
-- Keep alerts, settings, refreshes and local schedules responsive during release transfers; retain last-good playback and clean failed downloads.
-- Protect scheduled content, reject empty releases and duplicate creation, serialize snapshots with edits, and persist intentional state changes atomically before updating caches.
-- Preserve editor drafts on errors, give slide assets distinct ownership, keep HTML folder paths and PDFs, and refresh previews after edits or invalid keys.
-- Stream hub and Windows player media with byte ranges, preserve older deflated releases, allow HTML controls, and retain fetch cancellation.
-- Correct Windows setup argument quoting and reject drive-root destinations. Release metadata remains at 1.1.1.
-- **Android, Fire TV, and Android TV:** the player opens when the device starts, shows in the TV launcher with its banner, and reaches a plain-http hub. Screens send screenshots (Android 8 or newer). The APK is now a signed release build, so later versions install over it. Screens running an earlier APK need it uninstalled once, then the hub address and token entered again.
-- **Raspberry Pi:** running the installer again without a hub address and token keeps the saved ones, and the setup scripts run straight from a fresh checkout.
-- **HTTPS hubs:** the HTTPS support comes from a library with a known hang bug (RUSTSEC-2024-0336) that a device on the same network could trigger. Use HTTPS only on a network you trust. Hubs on plain http aren't affected.
+Fixes from a full review of the hub, the admin app, and the players.
 
+- **Emergency messages always show.** A web link on screen can no longer cover a message, and a slow or failed download no longer holds up messages, display settings, refreshes, or schedule changes.
+- **Content is safer.** New content can't reuse a name that's already in the library, content on a screen's schedule can't be deleted, and a failed upload or save leaves the original as it was. If the hub's saved state is ever damaged, the hub stops and says so in hub.log, leaving the file untouched, instead of starting over empty. Screens keep playing meanwhile.
+- **Editing is more dependable.** Choosing a slide's alignment or a content type no longer saves or moves on by itself, drafts stay open when a save fails, and each slide's logo and photo belong to that slide and don't play as extra slides. Web page folders keep their layout and PDFs, and previews update after edits.
+- **Videos stream.** The hub and the Windows player send video in pieces instead of loading whole files into memory, so big videos and many screens use far less memory. Buttons and links inside web pages respond to clicks.
+- **Hub setup** works with data folders typed with a trailing backslash and refuses a whole drive.
+- **Android, Fire TV, and Android TV:** the player opens when the device starts, shows in the TV launcher with its banner, and sends screenshots (Android 8 or newer). The APK is now a signed release build, so later versions install over it. Screens running an earlier APK need it uninstalled once, then the hub address and token entered again.
+- **Raspberry Pi:** running the installer again without a hub address and token keeps the saved ones, and the setup scripts run straight from the kit.
+- **HTTPS hubs:** HTTPS comes from a library with a known hang bug (RUSTSEC-2024-0336) that a device on the same network could trigger. Use HTTPS only on a network you trust. Hubs on plain http aren't affected.
 
 ## 1.1.1
 

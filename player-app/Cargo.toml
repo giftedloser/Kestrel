@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-player"
-version = "1.1.1"
+version = "1.1.2"
 description = "Kestrel player"
 authors = ["Kestrel"]
 edition = "2021"
