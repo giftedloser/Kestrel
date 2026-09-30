@@ -53,6 +53,7 @@ fn push_update_rollback_reload() {
             .env("KESTREL_PASSWORD", "pw")
             .env("KESTREL_TOKEN", "tok")
             .env("KESTREL_PORT", port.to_string())
+            .env("KESTREL_LOOPBACK", "1")
             .spawn()
             .expect("build the admin app first: cargo build in admin/src-tauri"),
     );
@@ -250,4 +251,22 @@ fn schedule_picks_the_right_slot() {
     assert_eq!(at(0, "01:30"), Some(main.clone()), "Sunday night has no late slot");
     let missing = |x: &str| x != r("breakfast");
     assert_eq!(pick(&schedule, Some(&main), 0, "07:00", &missing), Some(main.clone()), "never switch to a release that isn't downloaded");
+}
+
+#[test]
+fn slide_assets_do_not_become_automatic_slides() {
+    let dir = std::env::temp_dir().join(format!("kestrel-media-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("assets/first")).unwrap();
+    std::fs::create_dir_all(dir.join("assets/second")).unwrap();
+    std::fs::write(dir.join("legacy.slide"), r#"{"title":"Legacy","logo":"logo.png"}"#).unwrap();
+    std::fs::write(dir.join("logo.png"), "legacy").unwrap();
+    std::fs::write(dir.join("first.slide"), r#"{"title":"First","logo":"assets/first/logo.png"}"#).unwrap();
+    std::fs::write(dir.join("second.slide"), r#"{"title":"Second","logo":"assets/second/logo.png"}"#).unwrap();
+    std::fs::write(dir.join("assets/first/logo.png"), "first").unwrap();
+    std::fs::write(dir.join("assets/second/logo.png"), "second").unwrap();
+    let files: Vec<_> = kestrel_player::items(&dir).into_iter().map(|item| item["file"].as_str().unwrap().to_string()).collect();
+    assert_eq!(files, ["first.slide", "legacy.slide", "second.slide"]);
+    std::fs::write(dir.join("playlist.json"), r#"{"items":[{"file":"logo.png"},{"file":"legacy.slide"}]}"#).unwrap();
+    assert_eq!(kestrel_player::items(&dir)[0]["file"], "logo.png", "explicit standalone images remain playable");
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -19,7 +19,7 @@ base = f"http://127.0.0.1:{port}"
 
 def start_hub():
     cmd = [EXE, "--hub", str(DATA)]
-    env = dict(os.environ, KESTREL_DATA=str(DATA), KESTREL_PASSWORD="pw", KESTREL_TOKEN="tok", KESTREL_PORT=str(port))
+    env = dict(os.environ, KESTREL_DATA=str(DATA), KESTREL_PASSWORD="pw", KESTREL_TOKEN="tok", KESTREL_LOOPBACK="1", KESTREL_PORT=str(port))
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         try:
@@ -304,7 +304,7 @@ try:
     for bad in [b'{"players":', b'{"players":[]}', b'{"players":{"tv":{"schedule":"bad"}}}']:
         broken = tmp / f"corrupt-{len(bad)}"; broken.mkdir()
         original = broken / "state.json"; original.write_bytes(bad)
-        proc = subprocess.Popen([EXE, "--hub", str(broken)], env=dict(os.environ, KESTREL_PASSWORD="pw", KESTREL_TOKEN="tok", KESTREL_PORT="0"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([EXE, "--hub", str(broken)], env=dict(os.environ, KESTREL_PASSWORD="pw", KESTREL_TOKEN="tok", KESTREL_LOOPBACK="1", KESTREL_PORT="0"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         _, diagnostic = proc.communicate(timeout=10)
         assert proc.returncode != 0 and b"original is preserved" in diagnostic
         assert original.read_bytes() == bad
@@ -366,6 +366,34 @@ try:
     assert status_of(lambda: raw(f"/preview/{key}/sunrise-cafe%2Fmain/")) == 200, "a folder serves its index.html"
 
     # Settings shows the player token to admins only; a token set by KESTREL_TOKEN can't be replaced from the app
+    # Owned assets remain beneath the playlist root, and legacy assets play alone only if selected.
+    slide = json.dumps({"title": "Legacy", "logo": "logo+brand.png"}).encode()
+    uploads = [{"path": path, "data": b64(data)} for path, data in [
+        ("legacy.slide", slide), ("logo+brand.png", b"legacy"),
+        ("first.slide", b'{"title":"First","logo":"assets/first/logo.png"}'),
+        ("second.slide", b'{"title":"Second","logo":"assets/second/logo.png"}'),
+        ("assets/first/logo.png", b"first"), ("assets/second/logo.png", b"second")]]
+    assert call("/api/content/put", {"name": "owned-assets", "files": uploads, "replace": True, "create": True})[0] == 200
+    item = {i["name"]: i for i in call("/api/library")[1]["items"]}["owned-assets"]
+    assert item["media"] == ["first.slide", "legacy.slide", "second.slide"]
+    assert call("/api/add", {"host": "assets-proof"})[0] == 200
+    assert call("/api/push", {"host": "assets-proof", "content": "owned-assets"})[0] == 200
+    asset_code = call("/api/webcode", {"host": "assets-proof"})[1]["code"]
+    model = json.JSONDecoder().raw_decode(raw(f"/p/{asset_code}").read().decode().split("const M = ", 1)[1])[0]
+    assert [i["file"] for i in model["items"]] == item["media"]
+    asset_base = f'/p/{asset_code}/r/{model["release"]}/'
+    assert raw(asset_base + "logo+brand.png").read() == b"legacy", "literal plus remains a plus in paths"
+    assert raw(asset_base + "logo%2Bbrand.png").read() == b"legacy"
+    assert raw(asset_base + "assets/first/logo.png").read() == b"first"
+    assert raw(asset_base + "assets/second/logo.png").read() == b"second"
+    plan = b'{"items":[{"file":"logo+brand.png"},{"file":"legacy.slide"}]}'
+    assert call("/api/content/put", {"name": "owned-assets", "files": [{"path":"playlist.json", "data":b64(plan)}]})[0] == 200
+    assert "logo+brand.png" in {i["name"]: i for i in call("/api/library")[1]["items"]}["owned-assets"]["media"], "selected standalone images stay selected"
+    assert call("/api/content/file?name=owned-assets&path=missing.json")[0] == 404
+    assert call("/api/content/file?name=owned-assets&path=assets")[0] == 500, "directory read failure is not optional absence"
+    assert call("/api/forget", {"host": "assets-proof"})[0] == 200
+    assert call("/api/content/delete", {"name": "owned-assets"})[0] == 200
+
     assert call("/api/token") == (200, {"token": "tok"})
     assert status_of(lambda: raw("/api/token", headers={"X-Kestrel-Token": "tok"})) == 401, "screens can't read the token"
     assert call("/api/token", {})[0] == 400

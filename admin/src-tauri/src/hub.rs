@@ -121,6 +121,21 @@ fn top_files(dir: &Path) -> Vec<String> {
     v
 }
 
+/// Legacy slide assets play alone only when explicitly selected in playlist.json.
+fn playlist_files(mut files: Vec<String>, plan: &Value, read: impl Fn(&str) -> Option<Value>) -> Vec<String> {
+    let mut assets = std::collections::HashSet::new();
+    for file in files.iter().filter(|file| file.to_ascii_lowercase().ends_with(".slide")) {
+        if let Some(slide) = read(file) {
+            for key in ["logo", "backgroundImage"] {
+                if let Some(asset) = slide[key].as_str() { assets.insert(asset.to_string()); }
+            }
+        }
+    }
+    files.retain(|file| !assets.contains(file) || plan["items"].as_array().into_iter().flatten().any(|item| item["file"].as_str() == Some(file.as_str())));
+    files.sort();
+    files
+}
+
 fn is_content(dir: &Path) -> bool {
     dir.join("index.html").is_file() || top_files(dir).iter().any(|f| is_media(f))
 }
@@ -166,6 +181,7 @@ fn mime(name: &str) -> &'static str {
         "css" => "text/css",
         "js" | "mjs" => "text/javascript",
         "json" => "application/json",
+        "pdf" => "application/pdf",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -332,9 +348,9 @@ impl Hub {
         if names.iter().any(|n| n == "index.html") {
             return ("page".into(), vec![], vec![]);
         }
-        let mut files: Vec<String> = names.iter().filter(|n| !n.contains('/') && is_media(n)).cloned().collect();
-        files.sort();
         let plan: Value = self.zip_file(rid, "playlist.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
+        let files = playlist_files(names.iter().filter(|n| !n.contains('/') && is_media(n)).cloned().collect(), &plan,
+            |file| self.zip_file(rid, file).and_then(|b| serde_json::from_slice(&b).ok()));
         let mut order: Vec<(String, Option<i64>)> = plan["items"].as_array().into_iter().flatten()
             .filter_map(|i| Some((i["file"].as_str()?.to_string(), i["seconds"].as_i64())))
             .filter(|(f, _)| files.contains(f))
@@ -481,7 +497,7 @@ impl Hub {
             [_, "r", release, file] => {
                 let p = &state["players"][&host];
                 let allowed = p["release"].as_str() == Some(*release) || p["schedule"].as_array().into_iter().flatten().any(|r| r["release"].as_str() == Some(*release));
-                let Ok(rel) = safe_rel(&decode(file)) else { return Some(not_found()) };
+                let Ok(rel) = safe_rel(&decode_path(file)) else { return Some(not_found()) };
                 match Some(()).filter(|_| allowed && valid_release(release)).and_then(|_| self.zip_file(release, &rel)) {
                     // Release ids are content hashes, so these files never change and the browser can keep them.
                     Some(body) => Some(Reply { status: 200, ctype: mime(&rel), body, headers: vec![("Cache-Control", "public, max-age=31536000, immutable".into())] }),
@@ -627,7 +643,9 @@ impl Hub {
                     "files": files.len(),
                     "bytes": meta.iter().map(|m| m.len()).sum::<u64>(),
                     "modified": modified,
-                    "media": top_files(&d).into_iter().filter(|f| is_media(f)).collect::<Vec<_>>(),
+                    "media": playlist_files(top_files(&d).into_iter().filter(|f| is_media(f)).collect(),
+                        &fs::read(d.join("playlist.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({})),
+                        |file| fs::read(d.join(file)).ok().and_then(|b| serde_json::from_slice(&b).ok())),
                     "used_by": users,
                 })
             })
@@ -1038,9 +1056,11 @@ impl Hub {
             ("GET", "/api/content/file") if admin => {
                 let (name, file) = (q("name"), q("path"));
                 match safe_rel(&file) {
-                    Ok(rel) if self.content_names().contains(&name) && self.content().join(&name).join(&rel).is_file() => {
-                        (200, mime(&rel), fs::read(self.content().join(&name).join(&rel)).unwrap_or_default())
-                    }
+                    Ok(rel) if valid_name(&name) => match fs::read(self.content().join(&name).join(&rel)) {
+                        Ok(bytes) => (200, mime(&rel), bytes),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => not_found("no such file"),
+                        Err(e) => (500, "application/json", json!({"error": format!("Can't read {name}/{rel}: {e}")}).to_string().into_bytes()),
+                    },
                     _ => not_found("no such file"),
                 }
             }
@@ -1065,9 +1085,11 @@ impl Hub {
                 let (name, rel) = (path_part(name), path_part(rel));
                 let rel = if rel.is_empty() || rel.ends_with('/') { format!("{rel}index.html") } else { rel };
                 match safe_rel(&rel) {
-                    Ok(rel) if self.content_names().contains(&name) && self.content().join(&name).join(&rel).is_file() => {
-                        (200, mime(&rel), fs::read(self.content().join(&name).join(&rel)).unwrap_or_default())
-                    }
+                    Ok(rel) if valid_name(&name) => match fs::read(self.content().join(&name).join(&rel)) {
+                        Ok(bytes) => (200, mime(&rel), bytes),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => not_found("no such file"),
+                        Err(e) => (500, "application/json", json!({"error": format!("Can't read {name}/{rel}: {e}")}).to_string().into_bytes()),
+                    },
                     _ => not_found("no such file"),
                 }
             }
@@ -1223,8 +1245,11 @@ fn cookie(req: &tiny_http::Request, name: &str) -> Option<String> {
 }
 
 fn decode(v: &str) -> String {
-    let b = v.replace('+', " ");
-    let b = b.as_bytes();
+    decode_path(&v.replace('+', " "))
+}
+
+fn decode_path(v: &str) -> String {
+    let b = v.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -1277,11 +1302,13 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
         return Err(format!("No hub settings in {}. Set this PC up as the hub from Kestrel Admin first.", data.display()));
     }
     let port: u16 = env("KESTREL_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
+    // Local verification must not expose test credentials or prompt for LAN firewall access.
+    let bind = if env("KESTREL_LOOPBACK").as_deref() == Some("1") { "127.0.0.1" } else { "0.0.0.0" };
     let server = if !s(&cfg["cert"]).is_empty() {
         let read = |k: &str| fs::read(s(&cfg[k])).map_err(|e| format!("Can't read the {k} file: {e}"));
-        tiny_http::Server::https(("0.0.0.0", port), tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })
+        tiny_http::Server::https((bind, port), tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })
     } else {
-        tiny_http::Server::http(("0.0.0.0", port))
+        tiny_http::Server::http((bind, port))
     }
     .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
     let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty())?);

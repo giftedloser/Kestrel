@@ -411,6 +411,15 @@ fn media_files(dir: &Path) -> Vec<String> {
         .filter(|n| n.rsplit_once('.').is_some_and(|(_, ext)| MEDIA.contains(&ext.to_ascii_lowercase().as_str())))
         .collect();
     v.sort();
+    let mut assets = std::collections::HashSet::new();
+    for file in v.iter().filter(|file| file.to_ascii_lowercase().ends_with(".slide")) {
+        let slide = read_json(&dir.join(file));
+        for key in ["logo", "backgroundImage"] {
+            if let Some(asset) = slide[key].as_str() { assets.insert(asset.to_string()); }
+        }
+    }
+    let plan = read_json(&dir.join("playlist.json"));
+    v.retain(|file| !assets.contains(file) || plan["items"].as_array().into_iter().flatten().any(|item| item["file"].as_str() == Some(file.as_str())));
     v
 }
 
@@ -422,6 +431,7 @@ fn mime(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript",
         "json" => "application/json",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
