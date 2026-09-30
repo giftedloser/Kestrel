@@ -394,6 +394,44 @@ try:
     assert call("/api/forget", {"host": "assets-proof"})[0] == 200
     assert call("/api/content/delete", {"name": "owned-assets"})[0] == 200
 
+    # Streaming is byte-exact for newly stored and reused older deflated release ZIPs.
+    media = bytes(range(256)) * 4096
+    assert call("/api/content/put", {"name":"range-proof", "files":[{"path":"loop.mp4", "data":b64(media)}], "replace":True, "create":True})[0] == 200
+    assert call("/api/add", {"host":"range-proof"})[0] == 200
+    assert call("/api/push", {"host":"range-proof", "content":"range-proof"})[0] == 200
+    range_code = call("/api/webcode", {"host":"range-proof"})[1]["code"]
+    model = json.JSONDecoder().raw_decode(raw(f"/p/{range_code}").read().decode().split("const M = ",1)[1])[0]
+    media_url = f'/p/{range_code}/r/{model["release"]}/loop.mp4'
+    def check_ranges(url, headers=None):
+        headers = headers or {}
+        for spec, start, end in [("bytes=17-1032",17,1033),("bytes=1048000-",1048000,len(media)),("bytes=-127",len(media)-127,len(media)),("bytes=0-99999999",0,len(media))]:
+            with raw(url, headers={**headers,"Range":spec}) as r:
+                assert r.status == 206 and r.headers["Accept-Ranges"] == "bytes"
+                assert r.headers["Content-Range"] == f"bytes {start}-{end-1}/{len(media)}"
+                assert r.read() == media[start:end]
+        for spec in [f"bytes={len(media)}-", "bytes=9-1", "bytes=0-1,8-9", "bytes=-0"]:
+            try: raw(url, headers={**headers,"Range":spec}); raise AssertionError("bad range accepted")
+            except urllib.error.HTTPError as e:
+                assert e.code == 416 and e.headers["Content-Range"] == f"bytes */{len(media)}"
+        with raw(url, headers=headers) as r:
+            assert r.status == 200 and r.headers["Accept-Ranges"] == "bytes" and r.read() == media
+    check_ranges(media_url)
+    assert status_of(lambda:raw(media_url.replace("loop.mp4","missing.mp4"))) == 404
+    release_file = DATA / "releases" / f'{model["release"]}.zip'
+    with zipfile.ZipFile(release_file) as z:
+        assert z.getinfo("loop.mp4").compress_type == zipfile.ZIP_STORED
+        entries = {n:z.read(n) for n in z.namelist()}
+    with zipfile.ZipFile(release_file,"w",compression=zipfile.ZIP_DEFLATED) as z:
+        for n,data in entries.items(): z.writestr(n,data)
+    assert call("/api/push", {"host":"range-proof"})[0] == 200
+    check_ranges(media_url)
+    preview_key = call("/api/preview-key")[1]["key"]
+    check_ranges(f"/preview/{preview_key}/range-proof/loop.mp4")
+    auth = {"Authorization":"Basic "+base64.b64encode(b"a:pw").decode()}
+    check_ranges("/api/content/file?name=range-proof&path=loop.mp4",auth)
+    assert call("/api/forget", {"host":"range-proof"})[0] == 200
+    assert call("/api/content/delete", {"name":"range-proof"})[0] == 200
+
     assert call("/api/token") == (200, {"token": "tok"})
     assert status_of(lambda: raw("/api/token", headers={"X-Kestrel-Token": "tok"})) == 401, "screens can't read the token"
     assert call("/api/token", {})[0] == 400
