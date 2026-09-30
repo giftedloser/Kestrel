@@ -848,13 +848,24 @@ async fn set_autostart(on: bool) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = format!("\"{}\"", exe.display());
     let args: Vec<&str> = if on { vec!["add", RUN_KEY, "/v", "Kestrel Player", "/t", "REG_SZ", "/d", &exe, "/f"] } else { vec!["delete", RUN_KEY, "/v", "Kestrel Player", "/f"] };
-    let ok = std::process::Command::new("reg").args(&args).output().map_err(|e| e.to_string())?.status.success();
+    let ok = reg(&args).map_err(|e| e.to_string())?.status.success();
     if ok || !on { Ok(autostart()) } else { Err("Couldn't change the Windows startup setting.".into()) }
 }
 
 fn autostart() -> bool {
-    cfg!(windows)
-        && std::process::Command::new("reg").args(["query", RUN_KEY, "/v", "Kestrel Player"]).output().is_ok_and(|o| o.status.success())
+    cfg!(windows) && reg(&["query", RUN_KEY, "/v", "Kestrel Player"]).is_ok_and(|o| o.status.success())
+}
+
+/// Runs reg.exe with no console window. The options panel checks autostart every 3 seconds, and
+/// without this each check flashed an empty console window on screen.
+fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut cmd = std::process::Command::new("reg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.args(args).output()
 }
 
 #[tauri::command]
