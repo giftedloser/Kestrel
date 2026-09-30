@@ -7,6 +7,9 @@
 - Preserve editor drafts on errors, give slide assets distinct ownership, keep HTML folder paths and PDFs, and refresh previews after edits or invalid keys.
 - Stream hub and Windows player media with byte ranges, preserve older deflated releases, allow HTML controls, and retain fetch cancellation.
 - Correct Windows setup argument quoting and reject drive-root destinations. Release metadata remains at 1.1.1.
+- **Android, Fire TV, and Android TV:** the player opens when the device starts, shows in the TV launcher with its banner, and reaches a plain-http hub. Screens send screenshots (Android 8 or newer). The APK is now a signed release build, so later versions install over it. Screens running an earlier APK need it uninstalled once, then the hub address and token entered again.
+- **Raspberry Pi:** running the installer again without a hub address and token keeps the saved ones, and the setup scripts run straight from a fresh checkout.
+- **HTTPS hubs:** the HTTPS support comes from a library with a known hang bug (RUSTSEC-2024-0336) that a device on the same network could trigger. Use HTTPS only on a network you trust. Hubs on plain http aren't affected.
 
 
 ## 1.1.1

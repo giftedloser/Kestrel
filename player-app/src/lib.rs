@@ -354,14 +354,38 @@ fn capture(path: &Path) -> Result<(), String> {
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .creation_flags(0x0800_0000) // no console window
             .status()
+            .is_ok_and(|s| s.success())
     };
-    #[cfg(not(windows))]
-    let status = std::process::Command::new("grim").args(["-s", "0.33", "-t", "jpeg", "-q", "70"]).arg(path).status();
-    match status {
-        Ok(s) if s.success() && path.is_file() => Ok(()),
-        _ => Err("screen capture isn't available here".into()),
+    // Android: MainActivity.kestrelCapture copies the window and writes the file when it's ready.
+    #[cfg(target_os = "android")]
+    let status = MAIN_WINDOW.get().is_some_and(|w| {
+        let target = path.to_string_lossy().into_owned();
+        let asked = w.with_webview(move |wv| {
+            wv.jni_handle().exec(move |env, activity, _| {
+                let called = env.new_string(&target).map(|p| env.call_method(activity, "kestrelCapture", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&p)]));
+                if !matches!(called, Ok(Ok(_))) {
+                    let _ = env.exception_clear();
+                }
+            })
+        });
+        let start = Instant::now();
+        while asked.is_ok() && !path.is_file() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        asked.is_ok()
+    });
+    #[cfg(not(any(windows, target_os = "android")))]
+    let status = std::process::Command::new("grim").args(["-s", "0.33", "-t", "jpeg", "-q", "70"]).arg(path).status().is_ok_and(|s| s.success());
+    if status && path.is_file() {
+        Ok(())
+    } else {
+        Err("screen capture isn't available here".into())
     }
 }
+
+/// The player window, for Android screenshots.
+#[cfg(target_os = "android")]
+static MAIN_WINDOW: std::sync::OnceLock<tauri::WebviewWindow> = std::sync::OnceLock::new();
 
 /// Sends a screenshot to the hub so the admin app can show what this screen looks like.
 pub fn send_screenshot(cfg: &Config) -> Result<(), String> {
@@ -1070,6 +1094,8 @@ pub fn run() {
             app.manage(shared.clone());
             let sync = shared;
             let window = open_window(app)?;
+            #[cfg(target_os = "android")]
+            let _ = MAIN_WINDOW.set(window.clone());
 
             // Downloads never block check-ins, alert clearing, or local schedule boundaries.
             let (downloads, pending) = mpsc::sync_channel::<(Arc<Config>, Vec<String>)>(1);

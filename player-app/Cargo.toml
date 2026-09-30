@@ -25,6 +25,10 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+# Android screenshots call into MainActivity. Same version wry uses.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
 [features]
 # Always serve the bundled frontend, so a plain `cargo build --release` on the Pi gives a working binary.
 default = ["custom-protocol"]
