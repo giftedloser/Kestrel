@@ -61,7 +61,7 @@ async function webCall<T>(cmd: string, args: Record<string, unknown>): Promise<T
     const r = await fetch(String(args.path), { method: body ? "POST" : "GET", headers: WEB_HEADERS, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
     if (r.status === 401) throw SIGNED_OUT;
     if (cmd === "api_bytes") {
-      if (!r.ok) throw `Can't load that file (${r.status}).`;
+      if (!r.ok) throw r.status === 404 ? "missing" : `Can't load that file (${r.status}).`;
       return (await r.arrayBuffer()) as T;
     }
     const json = await r.json().catch(() => null);
@@ -121,10 +121,12 @@ export async function readJson<T>(name: string, file: string): Promise<T | null>
   try {
     const bytes = await call<ArrayBuffer>("api_bytes", { path: `/api/content/file?name=${encodeURIComponent(name)}&path=${encodeURIComponent(file)}` });
     return JSON.parse(new TextDecoder().decode(bytes)) as T;
-  } catch {
-    return null;
+  } catch (e) {
+    if (e === "missing") return null;
+    throw e;
   }
 }
+export const uploadId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 export const jsonUpload = (path: string, value: unknown): Upload => ({ path, data: btoa(unescape(encodeURIComponent(JSON.stringify(value)))) });
 
 export const library = () => call<{ items: Item[] }>("api", { path: "/api/library" }).then((r) => r.items);
@@ -132,33 +134,54 @@ export const putContent = (name: string, files: Upload[], replace: boolean, crea
 export const deleteContent = (name: string) => post("/api/content/delete", { name });
 export const removeFile = (name: string, path: string) => post("/api/content/remove-file", { name, path });
 
-const previews = new Map<string, Promise<string>>();
-/** An object URL for a file in the library, fetched once through the app. */
+const previews = new Map<string, { url: Promise<string>; users: number }>();
+const previewChanges = new EventTarget();
+export const watchPreviews = (name: string, changed: () => void) => {
+  const listener = (e: Event) => { if ((e as CustomEvent<string>).detail === name) changed(); };
+  previewChanges.addEventListener("change", listener);
+  return () => previewChanges.removeEventListener("change", listener);
+};
+const previewId = (name: string, file: string) => JSON.stringify([name, file]);
+/** Acquire a file preview. Each mounted consumer releases it on cleanup. */
 export function preview(name: string, file: string): Promise<string> {
-  const key = `${name}/${file}`;
-  if (!previews.has(key)) {
+  const key = previewId(name, file);
+  let entry = previews.get(key);
+  if (!entry) {
     const path = `/api/content/file?name=${encodeURIComponent(name)}&path=${encodeURIComponent(file)}`;
-    const type = /\.svg$/i.test(file) ? "image/svg+xml" : /\.(mp4|webm)$/i.test(file) ? "video/mp4" : "";
-    previews.set(key, call<ArrayBuffer>("api_bytes", { path }).then((b) => URL.createObjectURL(new Blob([b], type ? { type } : {}))));
+    const type = /\.svg$/i.test(file) ? "image/svg+xml" : /\.webm$/i.test(file) ? "video/webm" : /\.mp4$/i.test(file) ? "video/mp4" : "";
+    const url = call<ArrayBuffer>("api_bytes", { path }).then((b) => URL.createObjectURL(new Blob([b], type ? { type } : {})));
+    entry = { url, users: 0 };
+    previews.set(key, entry);
+    url.catch(() => { if (previews.get(key)?.url === url) previews.delete(key); });
   }
-  return previews.get(key)!;
+  entry.users++;
+  return entry.url;
+}
+export function releasePreview(name: string, file: string, url: Promise<string>) {
+  const key = previewId(name, file);
+  const entry = previews.get(key);
+  if (entry?.url === url && --entry.users === 0) {
+    previews.delete(key);
+    url.then(URL.revokeObjectURL, () => {});
+  }
 }
 const DEMO_PAGE = "data:text/html," + encodeURIComponent('<body style="margin:0;display:grid;place-items:center;height:100vh;background:#201e1d;color:#f3f2f2;font:800 120px system-ui">Web page</body>');
-let previewKey: Promise<string> | undefined;
-/** Where a library web page loads for a preview: through the desktop app, or straight from the hub in the browser admin. */
+/** Request a current key each time, including after edits or hub restarts. */
 export async function pageUrl(name: string) {
   if (!inTauri && !isWeb) return DEMO_PAGE;
-  previewKey ??= call<{ key: string }>("api", { path: "/api/preview-key" }).then((r) => r.key);
-  const at = `/${await previewKey}/${encodeURIComponent(name)}/index.html`;
-  if (inTauri) return (navigator.userAgent.includes("Windows") ? "http://kestrel-preview.localhost" : "kestrel-preview://localhost") + at;
-  return `/preview${at}`;
+  const { key } = await call<{ key: string }>("api", { path: "/api/preview-key" });
+  const at = `/${key}/${encodeURIComponent(name)}/index.html`;
+  const url = inTauri ? (navigator.userAgent.includes("Windows") ? "http://kestrel-preview.localhost" : "kestrel-preview://localhost") + at : `/preview${at}`;
+  return `${url}?v=${Date.now()}`;
 }
 export const forgetPreviews = (name: string) => {
-  for (const [k, url] of previews)
-    if (k.startsWith(name + "/")) {
+  for (const [k, entry] of previews) {
+    if ((JSON.parse(k) as string[])[0] === name) {
       previews.delete(k);
-      url.then(URL.revokeObjectURL, () => {});
+      entry.url.then(URL.revokeObjectURL, () => {});
     }
+  }
+  previewChanges.dispatchEvent(new CustomEvent("change", { detail: name }));
 };
 
 export async function readFiles(list: File[], fromFolder: boolean): Promise<Upload[]> {

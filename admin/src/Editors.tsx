@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { preview, readJson, type Slide, type Upload } from "./hub";
-import { Modal, Seg, Thumb } from "./ui";
+import { preview, releasePreview, readJson, uploadId, type Slide, type Upload } from "./hub";
+import { Modal, Seg, Thumb, usePreviewRevision } from "./ui";
 
 export const blankSlide = (): Slide => ({ title: "", text: "", background: "#12324a", color: "#ffffff", align: "center", clock: false });
 
@@ -8,24 +8,33 @@ export const blankSlide = (): Slide => ({ title: "", text: "", background: "#123
 function readImage(file: File): Promise<Upload> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve({ path: file.name.replace(/[^A-Za-z0-9._-]+/g, "-"), data: String(r.result).split(",", 2)[1] ?? "" });
+    r.onload = () => resolve({ path: file.name.replace(/[^A-Za-z0-9._-]+/g, "-").slice(-160), data: String(r.result).split(",", 2)[1] ?? "" });
     r.onerror = () => reject(new Error(`Couldn't read ${file.name}.`));
     r.readAsDataURL(file);
   });
 }
 
 /** How a slide looks on a screen. Sizes scale with the box, so the same component works as a thumbnail. */
-export function SlidePreview({ slide, name, images = {} }: { slide: Slide; name?: string; images?: Record<string, string> }) {
+const noImages: Record<string, string> = {};
+export function SlidePreview({ slide, name, images = noImages }: { slide: Slide; name?: string; images?: Record<string, string> }) {
   const [urls, setUrls] = useState<Record<string, string>>({});
+  const revision = usePreviewRevision(name);
   useEffect(() => {
     let live = true;
-    for (const f of [slide.logo, slide.backgroundImage]) {
-      if (f && !images[f] && name) preview(name, f).then((u) => live && setUrls((x) => ({ ...x, [f]: u }))).catch(() => {});
+    setUrls({});
+    const requests: [string, Promise<string>][] = [];
+    for (const f of new Set([slide.logo, slide.backgroundImage])) {
+      if (f && !images[f] && name) {
+        const request = preview(name, f);
+        requests.push([f, request]);
+        request.then((u) => live && setUrls((x) => ({ ...x, [f]: u }))).catch(() => {});
+      }
     }
     return () => {
       live = false;
+      for (const [f, request] of requests) releasePreview(name!, f, request);
     };
-  }, [name, slide.logo, slide.backgroundImage]);
+  }, [name, slide.logo, slide.backgroundImage, images, revision]);
   const src = (f?: string) => (f ? images[f] ?? urls[f] : undefined);
   const bg = src(slide.backgroundImage);
   return (
@@ -44,9 +53,13 @@ export function SlidePreview({ slide, name, images = {} }: { slide: Slide; name?
 export function ItemThumb({ name, file, className = "" }: { name: string; file: string; className?: string }) {
   const [data, setData] = useState<Slide | { url: string } | null>(null);
   const kind = /\.slide$/i.test(file) ? "slide" : /\.link$/i.test(file) ? "link" : "media";
+  const revision = usePreviewRevision(name);
   useEffect(() => {
-    if (kind !== "media") readJson<Slide | { url: string }>(name, file).then(setData);
-  }, [name, file, kind]);
+    let live = true;
+    setData(null);
+    if (kind !== "media") readJson<Slide | { url: string }>(name, file).then((data) => { if (live) setData(data); }).catch(() => {});
+    return () => { live = false; };
+  }, [name, file, kind, revision]);
   if (kind === "media") return <Thumb name={name} file={file} className={className} />;
   if (kind === "slide") return <div className={`thumb ${className}`}>{data && <SlidePreview slide={{ ...blankSlide(), ...(data as Slide) }} name={name} />}</div>;
   let host = "";
@@ -71,6 +84,13 @@ export function SlideEditor({ initial, name, onSave, onClose }: { initial?: Slid
   const [local, setLocal] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const owner = useRef(uploadId());
+  const localUrls = useRef(new Set<string>());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; for (const url of localUrls.current) URL.revokeObjectURL(url); };
+  }, []);
   const logo = useRef<HTMLInputElement>(null);
   const bg = useRef<HTMLInputElement>(null);
   const set = (change: Partial<Slide>) => setSlide({ ...slide, ...change });
@@ -79,11 +99,29 @@ export function SlideEditor({ initial, name, onSave, onClose }: { initial?: Slid
     const f = e.target.files?.[0];
     e.target.value = "";
     if (!f) return;
-    const up = await readImage(f);
-    const path = `${field === "logo" ? "logo" : "background"}-${up.path}`;
-    setUploads({ ...uploads, [path]: { ...up, path } });
-    setLocal({ ...local, [path]: URL.createObjectURL(f) });
-    set({ [field]: path });
+    try {
+      const up = await readImage(f);
+      if (!mounted.current) return;
+      const path = `assets/${owner.current}/${field}-${uploadId()}-${up.path}`;
+      const url = URL.createObjectURL(f);
+      localUrls.current.add(url);
+      const previous = slide[field];
+      if (previous && local[previous]) { URL.revokeObjectURL(local[previous]); localUrls.current.delete(local[previous]); }
+      setUploads((all) => ({ ...all, [path]: { ...up, path } }));
+      setLocal((all) => ({ ...all, [path]: url }));
+      set({ [field]: path });
+    } catch (e) { setError(String(e)); }
+  }
+
+  function removeImage(field: "logo" | "backgroundImage") {
+    const path = slide[field];
+    if (path && local[path]) {
+      URL.revokeObjectURL(local[path]);
+      localUrls.current.delete(local[path]);
+      setLocal((all) => { const next = { ...all }; delete next[path]; return next; });
+      setUploads((all) => { const next = { ...all }; delete next[path]; return next; });
+    }
+    set({ [field]: undefined });
   }
 
   async function submit(e: React.FormEvent) {
@@ -127,8 +165,8 @@ export function SlideEditor({ initial, name, onSave, onClose }: { initial?: Slid
             <input ref={logo} type="file" accept="image/*" hidden onChange={(e) => pickImage(e, "logo")} />
             <input ref={bg} type="file" accept="image/*" hidden onChange={(e) => pickImage(e, "backgroundImage")} />
             <div className="pair">
-              {slide.logo ? <button type="button" className="btn" onClick={() => set({ logo: undefined })}>Remove logo</button> : <button type="button" className="btn" onClick={() => logo.current?.click()}>Add logo</button>}
-              {slide.backgroundImage ? <button type="button" className="btn" onClick={() => set({ backgroundImage: undefined })}>Remove photo</button> : <button type="button" className="btn" title="Background photo" onClick={() => bg.current?.click()}>Add photo</button>}
+              {slide.logo ? <button type="button" className="btn" onClick={() => removeImage("logo")}>Remove logo</button> : <button type="button" className="btn" onClick={() => logo.current?.click()}>Add logo</button>}
+              {slide.backgroundImage ? <button type="button" className="btn" onClick={() => removeImage("backgroundImage")}>Remove photo</button> : <button type="button" className="btn" title="Background photo" onClick={() => bg.current?.click()}>Add photo</button>}
             </div>
           </div>
         </div>
