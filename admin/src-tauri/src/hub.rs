@@ -1386,7 +1386,8 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
         tiny_http::Server::http((bind, port))
     }
     .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
-    let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty())?);
+    // The startup task has no console, so a hub that can't start says why in hub.log.
+    let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty()).inspect_err(|e| log(&data, e))?);
     log(&data, &format!("Kestrel hub serving {} on port {port}", data.display()));
     let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for req in server.incoming_requests() {
