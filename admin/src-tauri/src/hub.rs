@@ -5,7 +5,7 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -37,6 +37,46 @@ pub fn sha256(s: &[u8]) -> String {
 
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn atomic_json(path: &Path, value: &Value) -> Res<()> {
+    let tmp = path.with_extension(format!("{}.tmp", random_hex(8)));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(serde_json::to_string_pretty(value).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
+}
+
+fn validate_state(state: &Value) -> Res<()> {
+    let players = state["players"].as_object().ok_or("players must be an object")?;
+    for (host, p) in players {
+        if !valid_host(host) || !p.is_object() { return Err(format!("invalid player {host:?}")); }
+        for key in ["content", "release"] {
+            if !p[key].is_null() && !p[key].as_str().is_some_and(|v| if key == "content" { valid_name(v) } else { valid_release(v) }) {
+                return Err(format!("invalid {key} for {host}"));
+            }
+        }
+        for key in ["schedule", "history"] {
+            if p[key].is_null() { continue; }
+            let entries = p[key].as_array().ok_or(format!("invalid {key} for {host}"))?;
+            for entry in entries {
+                if !entry.is_object() || !entry["content"].as_str().is_some_and(valid_name) || !entry["release"].as_str().is_some_and(valid_release) {
+                    return Err(format!("invalid {key} entry for {host}"));
+                }
+                if key == "schedule" && (!entry["days"].as_array().is_some_and(|days| !days.is_empty() && days.iter().all(|d| d.as_i64().is_some_and(|d| (0..=6).contains(&d))))
+                    || !entry["start"].as_str().is_some_and(valid_time) || !entry["end"].as_str().is_some_and(valid_time)) {
+                    return Err(format!("invalid schedule time for {host}"));
+                }
+            }
+        }
+        if !p["settings"].is_null() && !p["settings"].is_object() { return Err(format!("invalid settings for {host}")); }
+    }
+    Ok(())
 }
 
 fn part_ok(p: &str, max: usize) -> bool {
@@ -196,10 +236,21 @@ fn pick(schedule: &Value, main: Option<&str>, day: i64, hhmm: &str, have: &dyn F
 }
 
 impl Hub {
-    pub fn new(data: PathBuf, password_hash: String, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Self {
-        let _ = fs::create_dir_all(data.join("content"));
-        let _ = fs::create_dir_all(data.join("releases"));
-        Hub { data, password_hash, token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((None, 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets }
+    pub fn new(data: PathBuf, password_hash: String, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Res<Self> {
+        let path = data.join("state.json");
+        let recovery = |why: String| format!("Can't recover {}: {why}. The original is preserved. Restore a valid state.json before starting this hub.", path.display());
+        let state = match fs::read(&path) {
+            Ok(bytes) => {
+                let state: Value = serde_json::from_slice(&bytes).map_err(|e| recovery(e.to_string()))?;
+                validate_state(&state).map_err(recovery)?;
+                state
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({ "players": {} }),
+            Err(e) => return Err(recovery(e.to_string())),
+        };
+        fs::create_dir_all(data.join("content")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(data.join("releases")).map_err(|e| e.to_string())?;
+        Ok(Hub { data, password_hash, token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
     }
 
     fn config(&self) -> Value {
@@ -216,11 +267,12 @@ impl Hub {
         if std::env::var("KESTREL_TOKEN").is_ok_and(|t| !t.is_empty()) {
             return Err("This hub's token comes from KESTREL_TOKEN. Change it there.".into());
         }
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let token = random_hex(18);
         let mut cfg = self.config();
         cfg["token_sha256"] = json!(sha256(token.as_bytes()));
         cfg["token"] = json!(token);
-        fs::write(self.data.join("hub.json"), serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())?;
+        atomic_json(&self.data.join("hub.json"), &cfg)?;
         *self.token_hash.lock().unwrap_or_else(|e| e.into_inner()) = sha256(token.as_bytes());
         Ok(token)
     }
@@ -446,24 +498,16 @@ impl Hub {
 
     /// state.json, kept in memory after the first read so 50 screens checking in don't reparse it each time.
     fn load(&self) -> Value {
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(v) = &cache.0 {
-            return v.clone();
-        }
-        let v: Value = fs::read_to_string(self.data.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
-        let v = if v["players"].is_object() { v } else { json!({ "players": {} }) };
-        cache.0 = Some(v.clone());
-        v
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).0.as_ref().expect("validated at startup").clone()
     }
 
     /// Saves now. For changes someone made on purpose.
     fn save(&self, state: &Value) -> Res<()> {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        atomic_json(&self.data.join("state.json"), state)?;
         cache.0 = Some(state.clone());
         cache.1 = now();
-        let tmp = self.data.join("state.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(state).unwrap()).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, self.data.join("state.json")).map_err(|e| e.to_string())
+        Ok(())
     }
 
     /// Saves in memory now and to disk at most every WRITE_EVERY seconds. For check-ins and screenshots,
@@ -518,10 +562,15 @@ impl Hub {
         }
         let files = walk(&self.content().join(name));
         let mut h = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
         for (rel, path) in &files {
-            let data = fs::read(path).map_err(|e| e.to_string())?;
-            h.update(format!("{rel}\0{}\0", data.len()).as_bytes());
-            h.update(&data);
+            let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+            h.update(format!("{rel}\0{}\0", file.metadata().map_err(|e| e.to_string())?.len()).as_bytes());
+            loop {
+                let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+                if n == 0 { break; }
+                h.update(&buffer[..n]);
+            }
         }
         let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
@@ -542,10 +591,10 @@ impl Hub {
         Ok(rid)
     }
 
-    fn snapshot_schedule(&self, p: &mut Value) -> Res<()> {
+    fn snapshot_schedule(&self, p: &mut Value, releases: &HashMap<String, String>) -> Res<()> {
         let mut slots = p["schedule"].as_array().cloned().unwrap_or_default();
         for slot in &mut slots {
-            slot["release"] = json!(self.snapshot(&s(&slot["content"]))?);
+            slot["release"] = json!(releases.get(&s(&slot["content"])).ok_or("Missing schedule snapshot")?);
         }
         p["schedule"] = json!(slots);
         Ok(())
@@ -600,6 +649,9 @@ impl Hub {
         let stage = self.data.join(format!("upload-{stamp}"));
         let old = self.data.join(format!("upload-{stamp}-old"));
         let dest = self.content().join(&name);
+        if b["create"].as_bool().unwrap_or(false) && dest.exists() {
+            return Err(format!("{name} already exists. Pick a different name or replace it explicitly."));
+        }
         let result = (|| -> Res<()> {
             if !b["replace"].as_bool().unwrap_or(false) && dest.is_dir() {
                 for (rel, path) in walk(&dest) {
@@ -623,12 +675,16 @@ impl Hub {
                 fs::rename(&dest, &old).map_err(|e| e.to_string())?;
             }
             fs::rename(&stage, &dest).map_err(|e| {
-                let _ = fs::rename(&old, &dest); // put the old version back
+                if old.exists() {
+                    if let Err(restore) = fs::rename(&old, &dest) {
+                        return format!("Upload installation failed: {e}. Restoration failed: {restore}. Original content is preserved at {}.", old.display());
+                    }
+                }
                 e.to_string()
             })
         })();
         let _ = fs::remove_dir_all(&stage);
-        let _ = fs::remove_dir_all(&old);
+        if result.is_ok() { let _ = fs::remove_dir_all(&old); }
         result.map(|_| name)
     }
 
@@ -667,7 +723,7 @@ impl Hub {
         Ok(())
     }
 
-    fn act(&self, state: &mut Value, action: &str, host: &str, b: &Value, names: &[String]) -> Res<()> {
+    fn act(&self, state: &mut Value, action: &str, host: &str, b: &Value, names: &[String], releases: &HashMap<String, String>) -> Res<()> {
         if action == "forget" {
             state["players"].as_object_mut().unwrap().remove(host);
             let _ = fs::remove_file(self.data.join("shots").join(format!("{host}.jpg")));
@@ -680,7 +736,7 @@ impl Hub {
                 if !names.contains(&name) {
                     return Err(format!("unknown content {name:?}"));
                 }
-                let rid = self.snapshot(&name)?;
+                let rid = releases.get(&name).ok_or("Missing content snapshot")?;
                 if p["release"].as_str() != Some(rid.as_str()) {
                     if p["release"].is_string() {
                         let mut hist = p["history"].as_array().cloned().unwrap_or_default();
@@ -689,9 +745,9 @@ impl Hub {
                         p["history"] = json!(hist.split_off(skip));
                     }
                     p["release"] = json!(rid);
-                    p["content"] = json!(name);
                 }
-                self.snapshot_schedule(p)?;
+                p["content"] = json!(name);
+                self.snapshot_schedule(p, releases)?;
             }
             "rollback" => {
                 let prev = p["history"].as_array_mut().and_then(|h| h.pop()).ok_or(format!("{host} has nothing to roll back to"))?;
@@ -711,7 +767,7 @@ impl Hub {
                 }
                 if b.get("schedule").is_some() {
                     p["schedule"] = clean_schedule(&b["schedule"], names)?;
-                    self.snapshot_schedule(p)?;
+                    self.snapshot_schedule(p, releases)?;
                 }
             }
             _ => return Err("not found".into()),
@@ -789,12 +845,36 @@ impl Hub {
             log(&self.data, &format!("put {name}"));
             return Ok(json!({ "ok": true, "name": name }));
         }
-        let _c = matches!(path, "/api/content/delete" | "/api/content/remove-file").then(|| self.content_lock.lock().unwrap_or_else(PoisonError::into_inner));
-        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = self.load();
+        // Content lock always precedes the state lock. Snapshot I/O does not hold the state lock,
+        // so check-ins and alerts proceed while content assignments stay consistent.
+        let _c = matches!(path, "/api/content/delete" | "/api/content/remove-file" | "/api/push" | "/api/edit" | "/api/add" | "/api/rollback" | "/api/forget")
+            .then(|| self.content_lock.lock().unwrap_or_else(PoisonError::into_inner));
         let names = self.content_names();
         let host = s(&b["host"]);
         let action = &path[5..];
+        let mut releases = HashMap::new();
+        if matches!(action, "push" | "edit" | "add") {
+            let before = self.load();
+            let hosts: Vec<String> = if host == "*" { before["players"].as_object().into_iter().flatten().map(|(h, _)| h.clone()).collect() } else { vec![host.clone()] };
+            let mut needed = Vec::new();
+            for h in hosts {
+                let p = &before["players"][&h];
+                if action == "push" {
+                    let name = b["content"].as_str().filter(|c| !c.is_empty()).unwrap_or_else(|| p["content"].as_str().unwrap_or(""));
+                    if host == "*" && name.is_empty() { continue; }
+                    needed.push(name.to_string());
+                    needed.extend(p["schedule"].as_array().into_iter().flatten().filter_map(|slot| slot["content"].as_str().map(str::to_string)));
+                } else if b.get("schedule").is_some() {
+                    let slots = clean_schedule(&b["schedule"], &names)?;
+                    needed.extend(slots.as_array().into_iter().flatten().filter_map(|slot| slot["content"].as_str().map(str::to_string)));
+                }
+            }
+            needed.sort();
+            needed.dedup();
+            for name in needed { releases.insert(name.clone(), self.snapshot(&name)?); }
+        }
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.load();
         let mut reply = json!({ "ok": true });
         match path {
             "/api/content/delete" => self.delete_content(&state, &s(&b["name"]), &names)?,
@@ -821,7 +901,7 @@ impl Hub {
                     return Err(format!("{host} is already on the list"));
                 }
                 state["players"][&host] = json!({});
-                self.act(&mut state, "edit", &host, b, &names)?;
+                self.act(&mut state, "edit", &host, b, &names, &releases)?;
             }
             _ if host == "*" => {
                 if !["push", "reload", "screenshot"].contains(&action) {
@@ -830,11 +910,11 @@ impl Hub {
                 let hosts: Vec<String> = state["players"].as_object().unwrap().keys().cloned().collect();
                 for h in hosts {
                     if action != "push" || state["players"][&h]["content"].is_string() {
-                        self.act(&mut state, action, &h, &json!({}), &names)?;
+                        self.act(&mut state, action, &h, &json!({}), &names, &releases)?;
                     }
                 }
             }
-            _ if state["players"][&host].is_object() => self.act(&mut state, action, &host, b, &names)?,
+            _ if state["players"][&host].is_object() => self.act(&mut state, action, &host, b, &names, &releases)?,
             _ => return Err(format!("unknown player {host:?}")),
         }
         self.save(&state)?;
@@ -1105,9 +1185,12 @@ fn clean_settings(existing: &Value, incoming: &Value) -> Res<Value> {
 }
 
 /// Time slots: days (0 is Monday), start and end as HH:MM, and the content to show.
+fn valid_time(t: &str) -> bool {
+    t.len() == 5 && t.as_bytes()[2] == b':' && t[..2].parse::<u8>().is_ok_and(|h| h < 24) && t[3..].parse::<u8>().is_ok_and(|m| m < 60)
+}
+
 fn clean_schedule(rules: &Value, names: &[String]) -> Res<Value> {
     let rules = rules.as_array().filter(|r| r.len() <= 24).ok_or("A schedule can have up to 24 time slots.")?;
-    let time_ok = |t: &str| t.len() == 5 && t.as_bytes()[2] == b':' && t[..2].parse::<u8>().is_ok_and(|h| h < 24) && t[3..].parse::<u8>().is_ok_and(|m| m < 60);
     let mut out = Vec::new();
     for r in rules {
         let mut days: Vec<i64> = r["days"].as_array().into_iter().flatten().filter_map(|d| d.as_i64()).collect();
@@ -1117,7 +1200,7 @@ fn clean_schedule(rules: &Value, names: &[String]) -> Res<Value> {
             return Err("Pick at least one day for each time slot.".into());
         }
         let (start, end) = (s(&r["start"]), s(&r["end"]));
-        if !time_ok(&start) || !time_ok(&end) || start == end {
+        if !valid_time(&start) || !valid_time(&end) || start == end {
             return Err("Each time slot needs different start and end times, like 06:00 to 11:00.".into());
         }
         let content = s(&r["content"]);
@@ -1181,7 +1264,7 @@ pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &
     fs::create_dir_all(data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
     // The token is kept as well as its hash so Settings can show it again; screens store it in plain text anyway.
     let cfg = json!({ "password_sha256": sha256(password.as_bytes()), "token_sha256": sha256(token.as_bytes()), "token": token, "port": port, "cert": cert, "key": key });
-    fs::write(data.join("hub.json"), serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())
+    atomic_json(&data.join("hub.json"), &cfg)
 }
 
 /// Runs the hub until the process ends. KESTREL_PASSWORD, KESTREL_TOKEN, and KESTREL_PORT override hub.json.
@@ -1201,7 +1284,7 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
         tiny_http::Server::http(("0.0.0.0", port))
     }
     .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
-    let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty()));
+    let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty())?);
     log(&data, &format!("Kestrel hub serving {} on port {port}", data.display()));
     let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for req in server.incoming_requests() {

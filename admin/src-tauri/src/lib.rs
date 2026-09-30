@@ -206,11 +206,16 @@ pub fn admin_assets() -> std::collections::HashMap<String, Vec<u8>> {
             Some((k, bytes))
         })
         .collect();
-    if !embedded.is_empty() {
+    // Permit external frontend output for local debug builds and integration checks.
+    let debug_dist = if cfg!(debug_assertions) { std::env::var_os("KESTREL_ADMIN_DIST") } else { None };
+    if !embedded.is_empty() && debug_dist.is_none() {
         return embedded;
     }
     // Dev builds don't embed the web files (they load them from the dev server), so read the last `npm run build`.
-    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist");
+    let dist = debug_dist.map(std::path::PathBuf::from).unwrap_or_else(|| match &ctx.config().build.frontend_dist {
+        Some(tauri::utils::config::FrontendDist::Directory(path)) => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path),
+        _ => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist"),
+    });
     fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut std::collections::HashMap<String, Vec<u8>>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();

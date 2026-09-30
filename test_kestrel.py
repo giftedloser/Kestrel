@@ -241,6 +241,74 @@ try:
     assert call("/api/content/delete", {"name": "blue-spruce/specials"})[0] == 200 and not (CONTENT / "blue-spruce").exists()
 
     # web player and browser admin
+    # Creation is distinct from an explicit update, including slides and links.
+    for extension, data in [("png", b"original"), ("slide", b'{"title":"original"}'), ("link", b'{"url":"https://example.com"}')]:
+        name = f"creation-{extension}"
+        upload = {"name": name, "create": True, "replace": True, "files": [{"path": f"item.{extension}", "data": b64(data)}]}
+        assert call("/api/content/put", upload)[0] == 200
+        assert call("/api/content/put", dict(upload, files=[{"path": f"new.{extension}", "data": b64(data)}]))[0] == 400, "duplicate creation is rejected"
+        assert (CONTENT / name / f"item.{extension}").read_bytes() == data
+        assert call("/api/content/delete", {"name": name})[0] == 200
+
+    # Distinct assignment names can have the same slug and release hash.
+    write("collision/foo", "same"); write("collision_foo", "same")
+    assert call("/api/add", {"host": "collision-proof"})[0] == 200
+    assert call("/api/push", {"host": "collision-proof", "content": "collision/foo"})[0] == 200
+    before = {p["host"]: p for p in call("/api/state")[1]["players"]}["collision-proof"]["release"]
+    assert call("/api/push", {"host": "collision-proof", "content": "collision_foo"})[0] == 200
+    after = {p["host"]: p for p in call("/api/state")[1]["players"]}["collision-proof"]
+    assert after["release"] == before and after["content"] == "collision_foo"
+    assert call("/api/forget", {"host": "collision-proof"})[0] == 200
+
+    # Hash and ZIP must describe the same version during concurrent uploads.
+    import hashlib, threading
+    payloads = [bytes([n]) * (256 * 1024) for n in [65, 66]]
+    def replace_concurrent(data):
+        return call("/api/content/put", {"name": "concurrent", "replace": True, "files": [{"path": "video.mp4", "data": b64(data)}]})[0]
+    assert replace_concurrent(payloads[0]) == 200
+    assert call("/api/add", {"host": "concurrent-proof"})[0] == 200
+    failures = []
+    def writer():
+        for data in payloads * 3:
+            if replace_concurrent(data) != 200: failures.append("upload failed")
+    thread = threading.Thread(target=writer); thread.start()
+    for _ in range(6):
+        assert call("/api/push", {"host": "concurrent-proof", "content": "concurrent"})[0] == 200
+        rid = {p["host"]: p for p in call("/api/state")[1]["players"]}["concurrent-proof"]["release"]
+        with zipfile.ZipFile(DATA / "releases" / f"{rid}.zip") as release:
+            digest = hashlib.sha256()
+            for name in sorted(release.namelist()):
+                data = release.read(name)
+                digest.update(f"{name}\0{len(data)}\0".encode()); digest.update(data)
+            assert rid.endswith(digest.hexdigest()[:12]), "published hash matches the entire ZIP"
+    thread.join(); assert not failures
+    assert call("/api/forget", {"host": "concurrent-proof"})[0] == 200
+
+    # A denied atomic replacement must not update the intentional-state cache.
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel.CreateFileW(str(DATA / "state.json"), 0x80000000, 3, None, 3, 0x80, None)
+        assert handle != ctypes.c_void_p(-1).value
+        old_label = {p["host"]: p for p in call("/api/state")[1]["players"]}["cafe-1"].get("label")
+        try:
+            assert call("/api/edit", {"host": "cafe-1", "label": "must not persist"})[0] == 400
+            assert {p["host"]: p for p in call("/api/state")[1]["players"]}["cafe-1"].get("label") == old_label
+        finally:
+            kernel.CloseHandle(handle)
+
+    # Existing corrupt or invalid state is never replaced with empty state.
+    for bad in [b'{"players":', b'{"players":[]}', b'{"players":{"tv":{"schedule":"bad"}}}']:
+        broken = tmp / f"corrupt-{len(bad)}"; broken.mkdir()
+        original = broken / "state.json"; original.write_bytes(bad)
+        proc = subprocess.Popen([EXE, "--hub", str(broken)], env=dict(os.environ, KESTREL_PASSWORD="pw", KESTREL_TOKEN="tok", KESTREL_PORT="0"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _, diagnostic = proc.communicate(timeout=10)
+        assert proc.returncode != 0 and b"original is preserved" in diagnostic
+        assert original.read_bytes() == bad
+
     import http.cookiejar
     raw = lambda path, data=None, headers={}: urllib.request.urlopen(urllib.request.Request(base + path, data, headers))
     def status_of(fn):

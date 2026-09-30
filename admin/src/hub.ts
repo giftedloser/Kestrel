@@ -128,7 +128,7 @@ export async function readJson<T>(name: string, file: string): Promise<T | null>
 export const jsonUpload = (path: string, value: unknown): Upload => ({ path, data: btoa(unescape(encodeURIComponent(JSON.stringify(value)))) });
 
 export const library = () => call<{ items: Item[] }>("api", { path: "/api/library" }).then((r) => r.items);
-export const putContent = (name: string, files: Upload[], replace: boolean) => post<{ name: string }>("/api/content/put", { name, files, replace });
+export const putContent = (name: string, files: Upload[], replace: boolean, create = false) => post<{ name: string }>("/api/content/put", { name, files, replace, create });
 export const deleteContent = (name: string) => post("/api/content/delete", { name });
 export const removeFile = (name: string, path: string) => post("/api/content/remove-file", { name, path });
 
