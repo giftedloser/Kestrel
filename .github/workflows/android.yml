@@ -52,6 +52,7 @@ jobs:
         working-directory: player-app
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          node tests/options.cjs
           npm ci
           npx tauri android init --ci
           python3 android/patch.py

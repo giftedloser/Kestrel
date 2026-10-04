@@ -455,7 +455,7 @@ impl Hub {
     }
 
     /// A web player counts as a check-in, so it shows up as online in the admin app.
-    fn web_checkin(&self, host: &str, rid: &Option<String>, ip: String) {
+    fn web_checkin(&self, host: &str, rid: &Option<String>, ip: String, overridden: Option<bool>) {
         let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.load();
         let p = &mut state["players"][host];
@@ -470,7 +470,7 @@ impl Hub {
         p["version"] = p["release"].clone();
         p["showing"] = json!(rid);
         p["have"] = json!(have);
-        p["override"] = json!(false);
+        if let Some(overridden) = overridden { p["override"] = json!(overridden); }
         let _ = self.save_soon(&state);
     }
 
@@ -538,7 +538,7 @@ impl Hub {
         let Some((host, rid)) = self.web_screen(&state, code) else { return Some(not_found()) };
         match parts.as_slice() {
             [_] => {
-                self.web_checkin(&host, &rid, ip);
+                self.web_checkin(&host, &rid, ip, None);
                 let state = self.load();
                 let p = &state["players"][&host];
                 let (kind, files, items) = rid.as_deref().map(|r| self.release_view(r)).unwrap_or(("none".into(), vec![], vec![]));
@@ -555,9 +555,12 @@ impl Hub {
                 Some(html(STAGE.replace("/*MANIFEST*/null", &m.to_string().replace("</", "<\\/"))))
             }
             [_, "m"] => {
-                self.web_checkin(&host, &rid, ip);
+                let overridden = url.split_once('?').and_then(|(_, query)| query.split('&').find_map(|part| match part {
+                    "override=1" => Some(true), "override=0" => Some(false), _ => None,
+                }));
+                self.web_checkin(&host, &rid, ip, overridden);
                 let state = self.load();
-                Some(Reply { status: 200, ctype: "application/json", body: json!({ "sig": Self::web_sig(&state, &host, &rid) }).to_string().into_bytes(), headers: vec![("Cache-Control", "no-store".into())] })
+                Some(Reply { status: 200, ctype: "application/json", body: json!({ "sig": Self::web_sig(&state, &host, &rid), "alert": alert_for(&state, &host) }).to_string().into_bytes(), headers: vec![("Cache-Control", "no-store".into())] })
             }
             [_, "r", release, file] => {
                 let p = &state["players"][&host];

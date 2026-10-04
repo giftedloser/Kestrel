@@ -732,7 +732,7 @@ async fn info(shared: tauri::State<'_, Arc<Shared>>) -> Result<Value, String> {
             .unwrap_or(Value::Null)
     };
     Ok(json!({
-        "manifest": manifest(&shared.home, &shared.host),
+        "manifest": manifest(&shared.home, cfg.as_ref().map_or(shared.host.as_str(), |c| c.host.as_str())),
         "server": cfg.as_ref().map(|c| c.server.clone()),
         "hasToken": cfg.as_ref().is_some_and(|c| !c.token.is_empty()),
         "ca": cfg.as_ref().map(|c| c.ca.clone()).unwrap_or_default(),
@@ -766,7 +766,6 @@ fn save_connection_settings(shared: &Shared, server: String, token: String, ca: 
     }
     saved["ca"] = json!(ca.trim());
     let name = name.unwrap_or_default().trim().to_string();
-    let renamed = !name.is_empty() && name != shared.host;
     if !name.is_empty() {
         if !valid_host(&name) {
             return Err("Screen names use letters, numbers, dots, dashes, and underscores, like lobby-tv.".into());
@@ -786,7 +785,7 @@ fn save_connection_settings(shared: &Shared, server: String, token: String, ca: 
         Ok(c) => {
             *shared.cfg.lock().unwrap() = Some(Arc::new(c));
             let _ = shared.wake.lock().unwrap().send(());
-            Ok(if renamed { "Saved. Close and reopen the player to use the new screen name.".into() } else { "Saved. Checking in with the hub now.".into() })
+            Ok("Saved. Checking in with the hub now.".into())
         }
         Err(e) => {
             let restored = match before {
@@ -1156,7 +1155,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![info, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect, show_link, hide_link])
         .register_uri_scheme_protocol("kestrel", move |_ctx, req| {
             let (status, ctype, body) = match SHARED.get() {
-                Some(sh) => serve(&sh.home, &sh.host, req.uri().path()),
+                Some(sh) => {
+                    let cfg = sh.cfg.lock().unwrap().clone();
+                    serve(&sh.home, cfg.as_ref().map_or(sh.host.as_str(), |c| c.host.as_str()), req.uri().path())
+                },
                 None => (503, "text/plain", b"starting".to_vec()),
             };
             tauri::http::Response::builder()
@@ -1211,7 +1213,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut next_check = Instant::now();
                 loop {
-                    if apply_schedule(&sync.home) { let _ = window.eval("location.reload()"); }
+                    if apply_schedule(&sync.home) { let _ = window.eval("window.kestrelReload ? kestrelReload() : location.reload()"); }
                     let resolution = effective_settings(&sync.home).0["resolution"].as_str().unwrap_or("1920x1080").to_string();
                     if mode.as_deref() != Some(resolution.as_str()) {
                         set_output_mode(&resolution);
@@ -1248,7 +1250,7 @@ pub fn run() {
                                     let first_connection = !st.ok;
                                     (st.ok, st.message) = (true, "Connected".into());
                                     drop(st);
-                                    if outcome.reload || first_connection { let _ = window.eval("location.reload()"); }
+                                    if outcome.reload || first_connection { let _ = window.eval("window.kestrelReload ? kestrelReload() : location.reload()"); }
                                     if needed.iter().any(|r| !cfg.home.join("releases").join(r).is_dir()) {
                                         let _ = downloads.try_send((cfg.clone(), needed));
                                     }
@@ -1272,4 +1274,44 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Kestrel player");
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn saved_connection_and_display_survive_reload_and_failed_save() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let home = std::env::temp_dir().join(format!("kestrel-settings-{}-{unique}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let (wake, _receiver) = mpsc::channel();
+        let shared = Shared {
+            home: home.clone(), host: "startup-name".into(), cfg: Mutex::new(None),
+            status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
+            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()),
+        };
+        save_connection_settings(&shared, "http://127.0.0.1:8443/".into(), "saved-token".into(), String::new(), Some("saved-name".into())).unwrap();
+        let loaded = Config::load(&home).unwrap();
+        assert_eq!((&loaded.host, &loaded.token, &loaded.server), (&"saved-name".to_string(), &"saved-token".to_string(), &"http://127.0.0.1:8443".to_string()));
+        save_connection_settings(&shared, loaded.server, String::new(), String::new(), Some("renamed".into())).unwrap();
+        let loaded = Config::load(&home).unwrap();
+        assert_eq!(loaded.host, "renamed");
+        assert_eq!(loaded.token, "saved-token");
+        let before = fs::read(home.join("config.json")).unwrap();
+        let bad_certificate = home.join("missing.pem").to_string_lossy().into_owned();
+        assert!(save_connection_settings(&shared, loaded.server, "replacement-token".into(), bad_certificate, Some("bad-save".into())).is_err());
+        assert_eq!(fs::read(home.join("config.json")).unwrap(), before);
+        assert_eq!(Config::load(&home).unwrap().token, "saved-token");
+        assert_eq!(shared.cfg.lock().unwrap().as_ref().unwrap().host, "renamed");
+        let local = json!({"fit":"fill","rotate":90,"resolution":"1280x720","zoom":85,"loop":false,"interval":19});
+        write_saved_settings(&home.join("local.json"), &local.to_string()).unwrap();
+        let (settings, overridden, error) = settings_with_error(&home);
+        assert_eq!(settings, local);
+        assert!(overridden && error.is_none());
+        fs::remove_file(home.join("local.json")).unwrap();
+        assert_eq!(effective_settings(&home), (default_settings(), false));
+        fs::remove_file(home.join("config.json")).unwrap();
+        fs::remove_dir(home).unwrap();
+    }
 }

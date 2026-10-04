@@ -134,7 +134,12 @@ function AddScreen({ groups, onClose, onAdded, say }: { groups: string[]; onClos
 
 function ScheduleEditor({ p, hub, say, refresh }: { p: Player; hub: HubState; say: Say; refresh: () => void }) {
   const [slots, setSlots] = useState<Slot[]>(p.schedule);
-  useEffect(() => setSlots(p.schedule), [p.host, JSON.stringify(p.schedule)]);
+  const slotBaseline = useRef(p.schedule);
+  useEffect(() => {
+    const previous = slotBaseline.current;
+    slotBaseline.current = p.schedule;
+    setSlots((current) => sameSlots(current, previous) ? p.schedule : current);
+  }, [p.host, JSON.stringify(p.schedule)]);
   const dirty = !sameSlots(slots, p.schedule);
   const problem = slots.map((s) => (!s.days.length ? "Pick at least one day." : !s.content ? "Choose what to show." : s.start === s.end ? "Start and end can't match." : "")).find(Boolean);
   const update = (i: number, change: Partial<Slot>) => setSlots(slots.map((s, j) => (j === i ? { ...s, ...change } : s)));
@@ -228,8 +233,18 @@ function Detail({ p, hub, groups, run, refresh, say, open, onClose }: { p: Playe
   const [location, setLocation] = useState(p.location ?? "");
   const [group, setGroup] = useState(p.group ?? "");
   const [draft, setDraft] = useState<Settings>(p.settings);
-  useEffect(() => setChoice(p.content ?? ""), [p.host, p.content]);
-  useEffect(() => setDraft(p.settings), [p.host, JSON.stringify(p.settings)]);
+  const contentBaseline = useRef(p.content ?? "");
+  const settingsBaseline = useRef(p.settings);
+  useEffect(() => {
+    const previous = contentBaseline.current;
+    contentBaseline.current = p.content ?? "";
+    setChoice((current) => current === previous ? p.content ?? "" : current);
+  }, [p.host, p.content]);
+  useEffect(() => {
+    const previous = settingsBaseline.current;
+    settingsBaseline.current = p.settings;
+    setDraft((current) => JSON.stringify(current) === JSON.stringify(previous) ? p.settings : current);
+  }, [p.host, JSON.stringify(p.settings)]);
 
   const s = status(p);
   const changed = choice && choice !== p.content;

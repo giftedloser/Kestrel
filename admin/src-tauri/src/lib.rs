@@ -123,6 +123,9 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
         return Err("On Linux, run kestrel-admin --hub <data folder> as a service instead.".into());
     }
     if !update.unwrap_or(false) {
+        if data.join("hub.json").try_exists().map_err(|e| format!("Can't check the hub configuration: {e}"))? {
+            return Err("This folder already has a hub configuration. Update the existing hub instead of setting it up again.".into());
+        }
         if password.chars().count() < 8 {
             return Err("Use an admin password of at least 8 characters.".into());
         }
@@ -291,6 +294,26 @@ pub fn run() {
 mod setup_tests {
     use super::*;
     use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn fresh_setup_preserves_existing_config_without_elevation() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let data = std::env::temp_dir().join(format!("kestrel-setup-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&data).unwrap();
+        let config = data.join("hub.json");
+        // Even a malformed configuration must not be treated as a new hub.
+        let original = b"{invalid existing configuration";
+        std::fs::write(&config, original).unwrap();
+        let result = tauri::async_runtime::block_on(setup_hub(
+            data.to_string_lossy().into_owned(), "new-password".into(), "new-player-token".into(),
+            8443, String::new(), String::new(), Some(false),
+        ));
+        let saved = std::fs::read(&config).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::fs::remove_dir(&data).unwrap();
+        assert!(result.unwrap_err().contains("already has a hub configuration"));
+        assert_eq!(saved, original);
+    }
 
     #[test]
     fn setup_arguments_round_trip_through_a_process() {

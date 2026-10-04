@@ -38,13 +38,22 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   const [done, setDone] = useState<{ url: string; hub: HubState } | null>(null);
   const [copied, setCopied] = useState("");
   const [existing, setExisting] = useState<number | null>(null);
+  const [checkedData, setCheckedData] = useState("");
   const [updated, setUpdated] = useState("");
   useEffect(() => {
-    existingHub(data).then(setExisting, () => setExisting(null));
+    let live = true;
+    setCheckedData("");
+    existingHub(data).then((port) => {
+      if (!live) return;
+      setExisting(port);
+      setCheckedData(data);
+    }, (e) => { if (live) setError(String(e)); });
+    return () => { live = false; };
   }, [data]);
 
   // A hub is already set up in this folder: install this version and keep its password, token, and screens.
   async function update() {
+    if (checkedData !== data) return;
     if (/^[A-Za-z]:[\\/]*(?:\.[\\/]*)?$/.test(data.trim())) return setError("Choose a folder below the drive root, like C:\\Kestrel.");
     setBusy(true);
     setError("");
@@ -60,6 +69,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (checkedData !== data) return;
     if (/^[A-Za-z]:[\\/]*(?:\.[\\/]*)?$/.test(data.trim())) return setError("Choose a folder below the drive root, like C:\\Kestrel.");
     if (existing) return update();
     if (!/^[A-Za-z]:\\/.test(data.trim())) return setError("Choose a folder on this PC, like C:\\Kestrel or D:\\Kestrel.");
@@ -165,7 +175,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
         {error && <p className="error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy}>{busy ? (existing ? "Updating…" : "Setting up…") : existing ? "Update hub" : "Set up hub"}</button>
+          <button className="btn primary" disabled={busy || checkedData !== data}>{busy ? (existing ? "Updating…" : "Setting up…") : checkedData !== data ? "Checking folder…" : existing ? "Update hub" : "Set up hub"}</button>
         </div>
       </form>
     </Modal>
@@ -269,23 +279,31 @@ function PlayerToken() {
   const [token, setToken] = useState<string | null | undefined>();
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
-  const show = () => playerToken().then(setToken, (e) => setError(String(e)));
-  const replace = () => replaceToken().then(setToken, (e) => setError(String(e)));
+  const [busy, setBusy] = useState(false);
+  const load = async (replace = false) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setCopied(false);
+    try { setToken(await (replace ? replaceToken() : playerToken())); }
+    catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  };
   return (
     <div className="field">
       <span>Player token <em>screens use this to connect</em></span>
       {token ? (
         <div className="copy-row">
           <code>{token}</code>
-          <button type="button" className="btn sm" onClick={() => navigator.clipboard.writeText(token).then(() => setCopied(true), () => {})}>{copied ? "Copied" : "Copy"}</button>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => navigator.clipboard.writeText(token).then(() => setCopied(true), () => {})}>{copied ? "Copied" : "Copy"}</button>
         </div>
       ) : token === null ? (
         <p className="hint">This hub was set up before Kestrel kept its token, so it can't show it. Make a new one to see it, then enter it on each screen.</p>
       ) : (
-        <div><button type="button" className="btn sm" onClick={show}>Show token</button></div>
+        <div><button type="button" className="btn sm" disabled={busy} onClick={() => load()}>Show token</button></div>
       )}
       {token !== undefined && (
-        <div><ConfirmButton className="link" label="Make a new token" confirm="Click again. Every screen needs the new token." onConfirm={replace} /></div>
+        <div><ConfirmButton className="link" label="Make a new token" confirm="Click again. Every screen needs the new token." disabled={busy} onConfirm={() => load(true)} /></div>
       )}
       {error && <p className="error">{error}</p>}
     </div>
@@ -330,11 +348,20 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
 
   const signOutRef = useRef(onSignOut);
   signOutRef.current = onSignOut;
+  const mounted = useRef(true);
+  const refreshSeq = useRef(0);
+  const refreshApplied = useRef(0);
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current;
     try {
-      setHub(await state());
+      const next = await state();
+      if (!mounted.current || seq < refreshApplied.current) return;
+      refreshApplied.current = seq;
+      setHub(next);
       setLost(false);
     } catch (e) {
+      if (!mounted.current || seq < refreshApplied.current) return;
+      refreshApplied.current = seq;
       // An expired session or a changed password goes back to sign-in; anything else is the network.
       if (e === SIGNED_OUT || e === WRONG_PASSWORD) signOutRef.current();
       else setLost(true);
@@ -342,8 +369,9 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     const t = setInterval(refresh, 5000);
-    return () => clearInterval(t);
+    return () => { mounted.current = false; clearInterval(t); };
   }, [refresh]);
 
   return (

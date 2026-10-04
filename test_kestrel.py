@@ -352,8 +352,16 @@ try:
     assert status_of(lambda: raw("/p/NOTACODE")) == 404
     wb = {p["host"]: p for p in call("/api/state")[1]["players"]}["grill-menu-1"]
     assert wb["player"] == "web" and wb["online"]
+    raw(f"/p/{code}/m?override=1").read()
+    assert {p["host"]: p for p in call("/api/state")[1]["players"]}["grill-menu-1"]["override"] is True, "browser local settings are visible to admin"
+    raw(f"/p/{code}/m?override=0").read()
+    assert {p["host"]: p for p in call("/api/state")[1]["players"]}["grill-menu-1"]["override"] is False, "browser reset clears the override indicator"
     assert call("/api/reload", {"host": "grill-menu-1"})[0] == 200
     assert json.load(raw(f"/p/{code}/m"))["sig"] != sig, "a refresh changes what the web player sees"
+    assert call("/api/alert", {"title": "Web alert", "level": "emergency"})[0] == 200
+    assert json.load(raw(f"/p/{code}/m"))["alert"]["title"] == "Web alert", "alerts reach a browser while its options are open"
+    assert call("/api/alert/clear", {})[0] == 200
+    assert json.load(raw(f"/p/{code}/m"))["alert"] is None, "browser poll clears alerts too"
     new = call("/api/webcode", {"host": "grill-menu-1", "reset": True})[1]["code"]
     assert new != code and status_of(lambda: raw(f"/p/{code}")) == 404
 

@@ -4,7 +4,7 @@
 </picture>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Download Kestrel 1.1.2" src="https://img.shields.io/badge/download-1.1.2-ec3013?style=flat-square"></a>
+  <a href="../../releases/latest"><img alt="Download Kestrel 1.1.3" src="https://img.shields.io/badge/download-1.1.3-ec3013?style=flat-square"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-201e1d?style=flat-square">
   <img alt="Raspberry Pi" src="https://img.shields.io/badge/Raspberry%20Pi-201e1d?style=flat-square">
   <img alt="Fire TV" src="https://img.shields.io/badge/Fire%20TV-201e1d?style=flat-square">

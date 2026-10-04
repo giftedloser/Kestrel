@@ -169,6 +169,7 @@
     <label class="f">Screen name<input type="text" id="hub-name" placeholder="lobby-tv" spellcheck="false" autocapitalize="off"></label>
     <label class="f">Hub address<input type="text" id="hub-url" placeholder="https://kestrel.example.local:8443" spellcheck="false" autocapitalize="off"></label>
     <label class="f">Player token<input type="password" id="hub-token" placeholder="Leave blank to keep the current token" autocomplete="off"></label>
+    <p class="note" id="hub-token-note"></p>
     <label class="f">Certificate file, only for a self-signed hub<input type="text" id="hub-ca" placeholder="/etc/kestrel/ca.pem" spellcheck="false"></label>
     <div class="btns"><button class="btn primary" data-do="save-hub">Save and connect</button></div>
     <p class="msg" id="hub-msg"></p>
@@ -192,12 +193,18 @@ const T = window.__TAURI_INTERNALS__;
 // The web player (a TV's browser pointed at the hub) has no app behind it. Display changes on the screen
 // live in this browser's storage, and the hub is polled for changes instead of pushing them.
 const LOCAL_KEY = 'kestrel-local-' + M.host;
-const readLocal = () => { try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null'); } catch { return null; } };
+const readLocal = () => {
+  try {
+    const local = JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null');
+    if (local !== null && (typeof local !== 'object' || Array.isArray(local))) throw new Error('Saved display settings must be an object.');
+    return local;
+  } catch (e) { M.settingsError = 'Cannot read saved display settings: ' + String(e); return null; }
+};
 let lastPoll = M.web ? Date.now() : 0;
 async function webCall(cmd, args) {
   if (cmd === 'info') return { manifest: M, server: location.origin, ok: Date.now() - lastPoll < 90000, lastCheck: Math.round((Date.now() - lastPoll) / 1000), message: Date.now() - lastPoll < 90000 ? 'Connected' : "Can't reach the hub", wifi: null, windows: false, web: true };
   if (cmd === 'set_local') {
-    try { args.settings ? localStorage.setItem(LOCAL_KEY, JSON.stringify(args.settings)) : localStorage.removeItem(LOCAL_KEY); } catch {}
+    args.settings ? localStorage.setItem(LOCAL_KEY, JSON.stringify(args.settings)) : localStorage.removeItem(LOCAL_KEY);
     return location.reload();
   }
   if (cmd === 'check_now') return pollHub();
@@ -206,16 +213,23 @@ async function webCall(cmd, args) {
 const call = (cmd, args) => T ? T.invoke(cmd, args) : M.web ? webCall(cmd, args) : Promise.reject('Not running in the Kestrel player.');
 async function pollHub() {
   try {
-    const r = await fetch(M.poll, { cache: 'no-store' });
+    const r = await fetch(M.poll + '?override=' + (M.overridden ? '1' : '0'), { cache: 'no-store' });
     if (!r.ok) return;
+    const update = await r.json();
     lastPoll = Date.now();
-    if ((await r.json()).sig !== M.sig) location.reload(); // only reload when the hub answered, so an outage never blanks the screen
+    if (JSON.stringify(M.alert) !== JSON.stringify(update.alert)) {
+      M.alert = update.alert;
+      $('alert')?.remove();
+      showAlert();
+    }
+    if (update.sig !== M.sig) window.kestrelReload(); // keep open options and unsaved edits through a hub update
   } catch {}
 }
 if (M.web) {
   setInterval(pollHub, 30000);
   const local = readLocal();
   if (local) { M.settings = { ...M.settings, ...local }; M.overridden = true; }
+  pollHub();
 }
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
@@ -409,6 +423,11 @@ layout();
 // ---------- options panel ----------
 const panel = $('panel');
 let idle = 0, poll = 0, info = null, tab = 'status', joinSsid = '';
+let pendingReload = false;
+window.kestrelReload = () => {
+  if (document.body.classList.contains('panel-open')) { pendingReload = true; refresh(); }
+  else location.reload();
+};
 
 function onKey(e) {
   const typing = e.target.closest?.('input');
@@ -460,6 +479,7 @@ function toggle(open = !document.body.classList.contains('panel-open')) {
     panel.querySelector('[aria-selected="true"]').focus();
   } else {
     clearTimeout(idle);
+    if (pendingReload) return location.reload();
     document.activeElement?.blur();
     if (M.kind === 'page') stage.querySelector('iframe')?.focus(); // back to the page's own controls
     const it = M.kind === 'playlist' && ITEMS[i];
@@ -472,7 +492,7 @@ function select(name) {
   for (const b of panel.querySelectorAll('[role=tab]')) b.setAttribute('aria-selected', b.dataset.tab === name);
   for (const t of ['status', 'display', 'wifi', 'hub', 'actions']) $('tab-' + t).hidden = t !== name;
   if (name === 'display') fillDisplay();
-  if (name === 'hub' && info) { $('hub-name').value = M.host; $('hub-url').value = info.server || ''; $('hub-ca').value = info.ca || ''; $('hub-token').value = ''; }
+  if (name === 'hub' && info) { $('hub-name').value = info.manifest.host; $('hub-url').value = info.server || ''; $('hub-ca').value = info.ca || ''; $('hub-token').value = ''; }
 }
 panel.querySelector('.tabs').addEventListener('click', (e) => e.target.dataset.tab && select(e.target.dataset.tab));
 panel.querySelector('.tabs').addEventListener('keydown', (e) => {
@@ -488,8 +508,16 @@ if (M.web) for (const t of ['wifi', 'hub', 'actions']) panel.querySelector(`[dat
 
 async function refresh() {
   try { info = await call('info'); } catch (e) { $('status-msg').textContent = String(e); return; }
-  $('p-host').textContent = M.host;
   const m = info.manifest;
+  M.host = m.host;
+  $('p-host').textContent = m.host;
+  $('hub-token-note').textContent = info.hasToken ? 'A player token is saved. Leave the field blank to keep it.' : 'No player token is loaded. Enter a token and choose Save and connect.';
+  // Alerts must still appear and clear while a content reload waits for editing to finish.
+  if (JSON.stringify(M.alert) !== JSON.stringify(m.alert)) {
+    M.alert = m.alert;
+    $('alert')?.remove();
+    showAlert();
+  }
   const rows = [
     ['Hub', info.server || 'Not set up', info.server ? '' : 'warn'],
     ['Connection', info.ok ? 'Connected' : info.message, info.ok ? 'good' : 'bad'],
@@ -557,7 +585,12 @@ async function run(what, btn) {
       say('wifi-msg', await call('wifi_connect', { ssid: joinSsid, password: $('wifi-pass').value }));
       $('wifi-pass').value = ''; $('wifi-join').hidden = true; refresh();
     }
-    if (what === 'save-hub') say('hub-msg', await call('save_connection', { server: $('hub-url').value, token: $('hub-token').value, ca: $('hub-ca').value, name: $('hub-name').value }));
+    if (what === 'save-hub') {
+      say('hub-msg', await call('save_connection', { server: $('hub-url').value, token: $('hub-token').value, ca: $('hub-ca').value, name: $('hub-name').value }));
+      $('hub-token').value = '';
+      await refresh();
+      $('hub-name').value = info.manifest.host;
+    }
     if (what === 'windowed') await call('set_fullscreen', { on: false });
     if (what === 'fullscreen') await call('set_fullscreen', { on: true });
     if (what === 'quit') {

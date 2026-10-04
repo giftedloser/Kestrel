@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3
+
+- Player connection and display saves are flushed to disk, preserve the current token when left blank, report damaged settings, and recover from a startup configuration failure.
+- Renaming a player updates the options panel immediately and no longer lets a later save restore the old name. The panel now reports whether a player token is loaded.
+- Automatic content and reconnect reloads wait until the options panel closes. Alerts continue to appear and clear while settings are being edited.
+- Browser players report storage failures, preserve settings edits through hub updates, and receive alert updates while options are open.
+- Admin display, schedule, and content drafts survive polling. Older replies cannot overwrite newer state, and hub setup refuses to replace an existing configuration.
+- Player web content keeps its local storage origin across restarts. APK signing identity and ARMv7 support are retained.
+
 ## 1.1.2
 
 Fixes from a full review of the hub, the admin app, and the players.
