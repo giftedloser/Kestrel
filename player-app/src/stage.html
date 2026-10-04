@@ -497,7 +497,7 @@ async function refresh() {
     ['Showing', m.release ? m.release.replace(/-[0-9a-f]{12}$/, '') + (m.scheduled ? ' (scheduled)' : '') : 'Nothing yet'],
     ['Schedule', m.slots ? `${m.slots} time ${m.slots === 1 ? 'slot' : 'slots'}` : 'None'],
     ['Type', { page: 'Web page', playlist: `Playlist, ${m.files.length} items`, none: 'None' }[m.kind]],
-    ['Settings', m.overridden ? 'Changed on this screen' : 'From the hub', m.overridden ? 'warn' : ''],
+    ['Settings', m.settingsError || (m.overridden ? 'Changed on this screen' : 'From the hub'), m.settingsError ? 'bad' : m.overridden ? 'warn' : ''],
     ['Wifi', info.web ? 'Managed by the TV' : info.windows ? 'Managed by Windows' : info.wifi || 'Not on wifi'],
     ['Player', info.web ? 'Web player' : 'App ' + m.version],
   ];
@@ -512,12 +512,12 @@ const draft = { ...S };
 function fillDisplay() {
   for (const id of ['fit', 'rotate', 'resolution']) for (const b of $(id).children) b.setAttribute('aria-pressed', String(draft[id]) === b.dataset.v);
   $('zoom').value = draft.zoom; $('zoom-v').textContent = draft.zoom + '%';
-  $('res-note').textContent = info?.windows ? 'On Windows this sets the page size. Change the TV output in Windows display settings.' : 'This also sets the TV output resolution. 1080p suits most screens.';
+  $('res-note').textContent = 'Sets the content layout resolution. 1080p suits most screens.';
   $('loop').checked = draft.loop;
   $('interval').value = draft.interval;
-  $('display-note').textContent = M.overridden
+  $('display-note').textContent = M.settingsError || (M.overridden
     ? "This screen is using its own settings. The hub's settings apply again after you choose Use hub settings."
-    : "These are the hub's settings. Changing them here overrides the hub on this screen only.";
+    : "These are the hub's settings. Changing them here overrides the hub on this screen only.");
 }
 $('zoom').addEventListener('input', (e) => { draft.zoom = Number(e.target.value); $('zoom-v').textContent = draft.zoom + '%'; });
 for (const id of ['fit', 'rotate', 'resolution']) $(id).addEventListener('click', (e) => {

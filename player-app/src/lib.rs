@@ -65,7 +65,7 @@ impl Config {
     /// panel), then /etc/kestrel/agent.env (written by install-player.sh).
     pub fn load(home: &Path) -> Result<Self, String> {
         let env_file = fs::read_to_string(std::env::var("KESTREL_ENV_FILE").unwrap_or_else(|_| "/etc/kestrel/agent.env".into())).unwrap_or_default();
-        let saved: Value = fs::read_to_string(home.join("config.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
+        let saved = read_connection(home)?;
         let get = |k: &str, j: &str| {
             std::env::var(k)
                 .ok()
@@ -106,8 +106,49 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 
+// Settings saves must reach disk before reporting success, including the renamed directory entry.
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn write_saved_settings(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)?;
+    sync_parent(path)
+}
+
 fn read_json(path: &Path) -> Value {
     fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
+}
+
+// Connection settings must not silently become empty when a read or parse fails.
+fn read_connection(home: &Path) -> Result<Value, String> {
+    read_saved_object(&home.join("config.json"), "hub settings")
+}
+
+fn read_saved_object(path: &Path, label: &str) -> Result<Value, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(format!("Can't read saved {label}: {e}")),
+    };
+    let saved: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Saved {label} aren't valid JSON: {e}"))?;
+    if !saved.is_object() {
+        return Err(format!("Saved {label} must be a JSON object."));
+    }
+    Ok(saved)
 }
 
 /// The release the screen should show right now, if any.
@@ -121,16 +162,24 @@ fn default_settings() -> Value {
 
 /// Hub settings, with anything changed from the options panel on top.
 pub fn effective_settings(home: &Path) -> (Value, bool) {
+    let (settings, overridden, _) = settings_with_error(home);
+    (settings, overridden)
+}
+
+fn settings_with_error(home: &Path) -> (Value, bool, Option<String>) {
     let mut s = default_settings();
     for (k, v) in read_json(&home.join("state.json"))["settings"].as_object().into_iter().flatten() {
         s[k] = v.clone();
     }
-    let local = read_json(&home.join("local.json"));
+    let (local, error) = match read_saved_object(&home.join("local.json"), "display settings") {
+        Ok(local) => (local, None),
+        Err(e) => (json!({}), Some(e)),
+    };
     let overridden = local.as_object().is_some_and(|o| !o.is_empty());
     for (k, v) in local.as_object().into_iter().flatten() {
         s[k] = v.clone();
     }
-    (s, overridden)
+    (s, overridden, error)
 }
 
 fn uptime() -> f64 {
@@ -528,7 +577,7 @@ pub fn items(dir: &Path) -> Vec<Value> {
 
 /// What the stage page needs to lay out this screen.
 pub fn manifest(home: &Path, host: &str) -> Value {
-    let (settings, overridden) = effective_settings(home);
+    let (settings, overridden, settings_error) = settings_with_error(home);
     let state = read_json(&home.join("state.json"));
     let rid = current(home);
     let dir = rid.as_ref().map(|r| home.join("releases").join(r));
@@ -541,6 +590,7 @@ pub fn manifest(home: &Path, host: &str) -> Value {
         "alert": state["alert"],
         "settings": settings,
         "overridden": overridden,
+        "settingsError": settings_error,
         "slots": state["schedule"].as_array().map_or(0, Vec::len),
         "scheduled": rid.is_some() && rid.as_deref() != state["release"].as_str(),
         "version": VERSION,
@@ -666,6 +716,7 @@ pub struct Shared {
     status: Mutex<Status>,
     wake: Mutex<mpsc::Sender<()>>,
     link_request: Mutex<u64>,
+    settings_save: Mutex<()>,
 }
 
 // The commands below shell out (reg, netsh, nmcli) or call the hub. They're async so they run off
@@ -696,11 +747,19 @@ async fn info(shared: tauri::State<'_, Arc<Shared>>) -> Result<Value, String> {
 
 #[tauri::command]
 async fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, token: String, ca: String, name: Option<String>) -> Result<String, String> {
+    let shared = shared.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _save = shared.settings_save.lock().unwrap();
+        save_connection_settings(&shared, server, token, ca, name)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn save_connection_settings(shared: &Shared, server: String, token: String, ca: String, name: Option<String>) -> Result<String, String> {
     let server = server.trim().trim_end_matches('/').to_string();
     if !(server.starts_with("https://") || server.starts_with("http://")) {
         return Err("Enter the hub address, like https://kestrel.example.local:8443.".into());
     }
-    let mut saved = read_json(&shared.home.join("config.json"));
+    let mut saved = read_connection(&shared.home)?;
     saved["server"] = json!(server);
     if !token.trim().is_empty() {
         saved["token"] = json!(token.trim()); // blank keeps the current token
@@ -716,20 +775,29 @@ async fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, 
     }
     fs::create_dir_all(&shared.home).map_err(|e| e.to_string())?;
     let path = shared.home.join("config.json");
-    let before = fs::read_to_string(&path).ok();
-    write_atomic(&path, &saved.to_string()).map_err(|e| e.to_string())?;
-    // reqwest's blocking client must be constructed outside the async command runtime.
-    let home = shared.home.clone();
-    match tauri::async_runtime::spawn_blocking(move || Config::load(&home)).await.map_err(|e| e.to_string())? {
+    let before = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Can't read previous hub settings: {e}")),
+    };
+    let loaded = write_saved_settings(&path, &saved.to_string())
+        .map_err(|e| e.to_string()).and_then(|_| Config::load(&shared.home));
+    match loaded {
         Ok(c) => {
             *shared.cfg.lock().unwrap() = Some(Arc::new(c));
             let _ = shared.wake.lock().unwrap().send(());
             Ok(if renamed { "Saved. Close and reopen the player to use the new screen name.".into() } else { "Saved. Checking in with the hub now.".into() })
         }
         Err(e) => {
-            if let Some(b) = before {
-                let _ = fs::write(&path, b);
-            }
+            let restored = match before {
+                Some(b) => write_saved_settings(&path, &b),
+                None => match fs::remove_file(&path) {
+                    Ok(()) => sync_parent(&path),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e),
+                },
+            };
+            restored.map_err(|restore| format!("{e}. Couldn't restore the previous hub settings: {restore}"))?;
             Err(e)
         }
     }
@@ -737,14 +805,20 @@ async fn save_connection(shared: tauri::State<'_, Arc<Shared>>, server: String, 
 
 #[tauri::command]
 fn set_local(shared: tauri::State<'_, Arc<Shared>>, window: tauri::WebviewWindow, settings: Option<Value>) -> Result<(), String> {
+    let _save = shared.settings_save.lock().unwrap();
     let path = shared.home.join("local.json");
     match settings {
         Some(s) if s.is_object() => {
             fs::create_dir_all(&shared.home).map_err(|e| e.to_string())?;
-            write_atomic(&path, &s.to_string()).map_err(|e| e.to_string())?
+            write_saved_settings(&path, &s.to_string()).map_err(|e| e.to_string())?
         }
-        _ => {
-            let _ = fs::remove_file(&path);
+        Some(_) => return Err("Display settings must be a JSON object.".into()),
+        None => {
+            match fs::remove_file(&path) {
+                Ok(()) => sync_parent(&path).map_err(|e| e.to_string())?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(e) => return Err(format!("Couldn't reset display settings: {e}")),
+            }
         }
     }
     let _ = shared.wake.lock().unwrap().send(()); // tell the hub about the override right away
@@ -950,8 +1024,20 @@ fn relay(url: &str) -> (u16, &'static str, Vec<u8>) {
 /// APIs), and because that origin isn't the player's, it can't reach the player's commands.
 pub fn serve_pages(home: PathBuf, host: String) -> Option<u16> {
     use std::io::Write;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    // Keep the same origin across restarts so pages retain their localStorage and cookies.
+    let port_file = home.join("page-port");
+    let port = match fs::read_to_string(&port_file) {
+        Ok(text) => text.trim().parse::<u16>().ok().filter(|p| *p != 0)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(_) => return None,
+    };
+    // If a saved port is occupied, preserve it rather than silently changing the origin.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
     let addr = listener.local_addr().ok()?;
+    if port == 0 {
+        fs::create_dir_all(&home).ok()?;
+        write_saved_settings(&port_file, &addr.port().to_string()).ok()?;
+    }
     let _ = PAGE_PORT.set(addr.port());
     std::thread::spawn(move || {
         for mut conn in listener.incoming().flatten() {
@@ -1099,6 +1185,7 @@ pub fn run() {
                 cfg: Mutex::new(cfg.ok().map(Arc::new)),
                 wake: Mutex::new(wake),
                 link_request: Mutex::new(0),
+                settings_save: Mutex::new(()),
             });
             let _ = SHARED.set(shared.clone());
             let _ = serve_pages(home.clone(), shared.host.clone());
@@ -1132,14 +1219,32 @@ pub fn run() {
                     }
                     if Instant::now() >= next_check {
                         let cfg = sync.cfg.lock().unwrap().clone();
+                        // A startup load failure must not disable check-ins until a manual save.
+                        let cfg = match cfg {
+                            Some(c) => Some(c),
+                            None => {
+                                // Don't read a connection save halfway through validation or rollback.
+                                let _save = sync.settings_save.lock().unwrap();
+                                match Config::load(&sync.home) {
+                                    Ok(c) => {
+                                        let mut stored = sync.cfg.lock().unwrap();
+                                        Some(stored.get_or_insert_with(|| Arc::new(c)).clone())
+                                    }
+                                    Err(e) => {
+                                        sync.status.lock().unwrap().message = e;
+                                        None
+                                    }
+                                }
+                            },
+                        };
                         let interval = cfg.as_ref().map_or(30, |c| c.interval).max(1);
                         next_check = Instant::now() + Duration::from_secs(interval);
                         if let Some(cfg) = cfg {
                             let result = check_in_controls(&cfg);
                             let mut st = sync.status.lock().unwrap();
-                            st.last = Some(Instant::now());
                             match result {
                                 Ok((outcome, needed)) => {
+                                    st.last = Some(Instant::now());
                                     let first_connection = !st.ok;
                                     (st.ok, st.message) = (true, "Connected".into());
                                     drop(st);
