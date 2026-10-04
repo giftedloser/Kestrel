@@ -7,7 +7,7 @@ for (const [, script] of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) ne
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
 const elements = new Map();
 const $ = id => {
-  if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, remove() { this.removed = true; } });
+  if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, addEventListener(event, callback) { this[event] = callback; }, remove() { this.removed = true; } });
   return elements.get(id);
 };
 let open = true, reloads = 0, failSave = false, payload, alertUpdates = 0;
@@ -36,7 +36,9 @@ vm.runInContext(section('function toggle(', 'panel.querySelector(\'.tabs\')'), c
 vm.runInContext(section('const ago =', '// display tab'), context);
 vm.runInContext(section('async function run(', "$('autostart').addEventListener"), context);
 (async () => {
+  context.select('hub'); // status has not answered yet
   await context.refresh();
+  assert.equal($('hub-name').value, 'saved-name');
   context.select('hub');
   assert.equal($('hub-name').value, 'saved-name');
   assert.match($('hub-token-note').textContent, /token is saved/);
@@ -49,6 +51,10 @@ vm.runInContext(section('async function run(', "$('autostart').addEventListener"
   await context.run('save-hub');
   assert.equal(payload.name, 'renamed'); assert.equal(payload.token, '');
   failSave = true; $('hub-token').value = 'retry-token';
+  $('hub-token').input();
+  context.select('status'); context.select('hub');
+  await context.refresh();
+  assert.equal($('hub-token').value, 'retry-token');
   await context.run('save-hub');
   assert.equal($('hub-token').value, 'retry-token'); assert.equal($('hub-msg').textContent, 'Save failed');
   backend.hasToken = false;

@@ -424,6 +424,15 @@ layout();
 const panel = $('panel');
 let idle = 0, poll = 0, info = null, tab = 'status', joinSsid = '';
 let pendingReload = false;
+let hubDirty = false;
+for (const id of ['hub-name', 'hub-url', 'hub-token', 'hub-ca']) $(id).addEventListener('input', () => { hubDirty = true; });
+function fillHub() {
+  if (!info || hubDirty) return;
+  $('hub-name').value = info.manifest.host;
+  $('hub-url').value = info.server || '';
+  $('hub-ca').value = info.ca || '';
+  $('hub-token').value = '';
+}
 window.kestrelReload = () => {
   if (document.body.classList.contains('panel-open')) { pendingReload = true; refresh(); }
   else location.reload();
@@ -492,7 +501,7 @@ function select(name) {
   for (const b of panel.querySelectorAll('[role=tab]')) b.setAttribute('aria-selected', b.dataset.tab === name);
   for (const t of ['status', 'display', 'wifi', 'hub', 'actions']) $('tab-' + t).hidden = t !== name;
   if (name === 'display') fillDisplay();
-  if (name === 'hub' && info) { $('hub-name').value = info.manifest.host; $('hub-url').value = info.server || ''; $('hub-ca').value = info.ca || ''; $('hub-token').value = ''; }
+  if (name === 'hub') fillHub();
 }
 panel.querySelector('.tabs').addEventListener('click', (e) => e.target.dataset.tab && select(e.target.dataset.tab));
 panel.querySelector('.tabs').addEventListener('keydown', (e) => {
@@ -510,6 +519,7 @@ async function refresh() {
   try { info = await call('info'); } catch (e) { $('status-msg').textContent = String(e); return; }
   const m = info.manifest;
   M.host = m.host;
+  if (tab === 'hub') fillHub();
   $('p-host').textContent = m.host;
   $('hub-token-note').textContent = info.hasToken ? 'A player token is saved. Leave the field blank to keep it.' : 'No player token is loaded. Enter a token and choose Save and connect.';
   // Alerts must still appear and clear while a content reload waits for editing to finish.
@@ -586,10 +596,16 @@ async function run(what, btn) {
       $('wifi-pass').value = ''; $('wifi-join').hidden = true; refresh();
     }
     if (what === 'save-hub') {
-      say('hub-msg', await call('save_connection', { server: $('hub-url').value, token: $('hub-token').value, ca: $('hub-ca').value, name: $('hub-name').value }));
-      $('hub-token').value = '';
-      await refresh();
-      $('hub-name').value = info.manifest.host;
+      const fields = ['hub-name', 'hub-url', 'hub-token', 'hub-ca'].map($);
+      if (fields.some((field) => field.disabled)) return;
+      fields.forEach((field) => { field.disabled = true; });
+      try {
+        say('hub-msg', await call('save_connection', { server: $('hub-url').value, token: $('hub-token').value, ca: $('hub-ca').value, name: $('hub-name').value }));
+        hubDirty = false;
+        $('hub-token').value = '';
+        await refresh();
+        fillHub();
+      } finally { fields.forEach((field) => { field.disabled = false; }); }
     }
     if (what === 'windowed') await call('set_fullscreen', { on: false });
     if (what === 'fullscreen') await call('set_fullscreen', { on: true });

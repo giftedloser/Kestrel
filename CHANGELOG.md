@@ -3,7 +3,7 @@
 ## 1.1.3
 
 - Player connection and display saves are flushed to disk, preserve the current token when left blank, report damaged settings, and recover from a startup configuration failure.
-- Renaming a player updates the options panel immediately and no longer lets a later save restore the old name. The panel now reports whether a player token is loaded.
+- Renaming a player updates the options panel immediately and no longer lets a later save restore the old name. The panel reports whether a player token is loaded, fills saved fields after status loads, and keeps unsaved connection edits when switching tabs.
 - Automatic content and reconnect reloads wait until the options panel closes. Alerts continue to appear and clear while settings are being edited.
 - Browser players report storage failures, preserve settings edits through hub updates, and receive alert updates while options are open.
 - Admin display, schedule, and content drafts survive polling. Older replies cannot overwrite newer state, and hub setup refuses to replace an existing configuration.
