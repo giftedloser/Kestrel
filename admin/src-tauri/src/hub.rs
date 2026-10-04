@@ -11,6 +11,72 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::{X509, X509NameBuilder, extension::{BasicConstraints, KeyUsage, ExtendedKeyUsage, SubjectAlternativeName}}};
+
+    #[test]
+    fn https_checkin_verifies_certificate_and_token() {
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "Kestrel test CA").unwrap();
+        let name = name.build();
+        let mut ca = X509::builder().unwrap();
+        ca.set_version(2).unwrap();
+        ca.set_serial_number(&openssl::bn::BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap()).unwrap();
+        ca.set_subject_name(&name).unwrap();
+        ca.set_issuer_name(&name).unwrap();
+        ca.set_pubkey(&key).unwrap();
+        ca.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        ca.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
+        ca.append_extension(BasicConstraints::new().critical().ca().build().unwrap()).unwrap();
+        ca.append_extension(KeyUsage::new().critical().key_cert_sign().build().unwrap()).unwrap();
+        ca.sign(&key, MessageDigest::sha256()).unwrap();
+        let ca = ca.build();
+        let server_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_serial_number(&openssl::bn::BigNum::from_u32(2).unwrap().to_asn1_integer().unwrap()).unwrap();
+        cert.set_subject_name(&name).unwrap();
+        cert.set_issuer_name(ca.subject_name()).unwrap();
+        cert.set_pubkey(&server_key).unwrap();
+        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
+        cert.append_extension(BasicConstraints::new().critical().build().unwrap()).unwrap();
+        cert.append_extension(KeyUsage::new().digital_signature().key_encipherment().build().unwrap()).unwrap();
+        cert.append_extension(ExtendedKeyUsage::new().server_auth().build().unwrap()).unwrap();
+        let san = SubjectAlternativeName::new().ip("127.0.0.1").build(&cert.x509v3_context(Some(&ca), None)).unwrap();
+        cert.append_extension(san).unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+        let mut chain = cert.build().to_pem().unwrap();
+        chain.extend(ca.to_pem().unwrap());
+        let server = tiny_http::Server::https("127.0.0.1:0", tiny_http::SslConfig {
+            certificate: chain, private_key: server_key.private_key_to_pem_pkcs8().unwrap(),
+        }).unwrap();
+        let address = server.server_addr().to_ip().unwrap();
+        let data = std::env::temp_dir().join(format!("kestrel-https-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let hub = Hub::new(data.clone(), sha256(b"test-password"), sha256(b"test-token"), HashMap::new(), true).unwrap();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..2 {
+                hub.respond(server.recv_timeout(std::time::Duration::from_secs(10)).unwrap().expect("HTTPS request"));
+            }
+        });
+        tauri::async_runtime::block_on(async {
+            let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(5))
+                .add_root_certificate(reqwest::Certificate::from_pem(&ca.to_pem().unwrap()).unwrap()).build().unwrap();
+            for (token, expected) in [("wrong-token", 403), ("test-token", 200)] {
+                let reply = client.post(format!("https://{address}/api/checkin")).header("X-Kestrel-Token", token)
+                    .json(&json!({"host":"TLS-REVIEW", "version":"test"})).send().await.unwrap();
+                assert_eq!(reply.status().as_u16(), expected);
+                if expected == 200 { assert!(reply.json::<Value>().await.unwrap()["settings"].is_object()); }
+            }
+        });
+        worker.join().unwrap();
+        fs::remove_dir_all(data).unwrap();
+    }
+}
+
 const ONLINE_SECS: f64 = 90.0; // three missed check-ins
 // .slide and .link are small JSON files: a built-in message slide, and a web page shown by address.
 const MEDIA: [&str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp4", "webm", "slide", "link"];

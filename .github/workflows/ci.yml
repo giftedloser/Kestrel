@@ -35,6 +35,13 @@ jobs:
       - name: Player options regression checks
         run: node player-app/tests/options.cjs
 
+      - name: Check the native TLS compiler dependency
+        shell: pwsh
+        run: |
+          $nativePerl = (Get-Command perl -ErrorAction Stop).Source
+          & $nativePerl -e 'die "Native Windows Perl required" unless $^O eq "MSWin32"'
+          if ($LASTEXITCODE -ne 0) { throw "OpenSSL needs native Windows Perl" }
+          "OPENSSL_SRC_PERL=$nativePerl" >> $env:GITHUB_ENV
       - name: Build admin app (includes the hub)
         working-directory: admin/src-tauri
         run: cargo build --locked

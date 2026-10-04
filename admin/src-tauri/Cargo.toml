@@ -20,7 +20,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+tiny_http = { version = "0.12", features = ["ssl-openssl"] }
+# Link the hub's TLS backend into the executable so Windows installs need no separate OpenSSL.
+openssl = { version = "0.10", features = ["vendored"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 sha2 = "0.10"

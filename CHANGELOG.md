@@ -7,6 +7,7 @@
 - Automatic content and reconnect reloads wait until the options panel closes. Alerts continue to appear and clear while settings are being edited.
 - Browser players report storage failures, preserve settings edits through hub updates, and receive alert updates while options are open.
 - Admin display, schedule, and content drafts survive polling. Older replies cannot overwrite newer state, and hub setup refuses to replace an existing configuration.
+- The HTTPS hub uses a statically linked OpenSSL backend, removing the older Rustls server path affected by RUSTSEC-2024-0336. Player HTTPS connections retain their current Rustls backend.
 - Player web content keeps its local storage origin across restarts. APK signing identity and ARMv7 support are retained.
 
 ## 1.1.2
