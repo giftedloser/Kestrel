@@ -4,7 +4,6 @@
 </picture>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Download the latest Kestrel" src="https://img.shields.io/github/v/release/giftedloser/Kestrel?label=download&color=ec3013&style=flat-square"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-201e1d?style=flat-square">
   <img alt="Raspberry Pi" src="https://img.shields.io/badge/Raspberry%20Pi-201e1d?style=flat-square">
   <img alt="Fire TV" src="https://img.shields.io/badge/Fire%20TV-201e1d?style=flat-square">
@@ -50,11 +49,11 @@ The hub is built into Kestrel Admin, so there's nothing extra to install. Screen
 2. Set up each TV with its one-page quick setup card.
 3. Add content under **Library**, then push it under **Screens**.
 
-That's it. The user guide covers the rest, from schedules to troubleshooting.
+That's it. The [user guide](docs/Kestrel%20User%20Guide.pdf) covers the rest, from schedules to troubleshooting.
 
-## Download
+## Installers
 
-Grab everything from the [latest release](../../releases/latest).
+Installers aren't published here. They're available on request, or you can build them from source below. A release contains:
 
 | File | What it's for |
 | --- | --- |
