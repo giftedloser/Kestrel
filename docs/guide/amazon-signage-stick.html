@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kestrel on the Amazon Signage Stick</title>
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<section class="page sheet">
+  <h1>Kestrel on the Amazon Signage Stick</h1>
+  <p class="note">ADB setup, start to finish. Package <code>com.kestrel.player</code>.</p>
+
+  <h2>Before you start</h2>
+  <ul>
+    <li>The Kestrel APK (<code>Kestrel-Player-1.1.2.apk</code>).</li>
+    <li>A PC with adb or ADB AppControl.</li>
+    <li>The stick connected by USB or wireless debugging. <code>adb devices</code> shows it as <code>AFKLNK</code>.</li>
+    <li>The stick already past Amazon's first-run screens.</li>
+  </ul>
+
+  <h2>Setup steps</h2>
+  <ol>
+    <li><b>Install Kestrel.</b> <code>-r</code> keeps saved settings when updating.
+      <pre>adb install -r Kestrel-Player-1.1.2.apk</pre></li>
+    <li><b>Open Kestrel once.</b> Android won't start an app at boot until it has been opened.
+      <pre>adb shell am start -n com.kestrel.player/.MainActivity</pre></li>
+    <li><b>Turn on autostart.</b> This pairs Kestrel with a made-up device address, which lets it open itself at boot.
+      <pre>adb shell cmd companiondevice associate 0 com.kestrel.player 00:00:00:00:00:01</pre></li>
+    <li><b>Reboot.</b> Kestrel should come up on its own.
+      <pre>adb reboot</pre></li>
+    <li><b>Set the hub with the remote.</b> Press Menu, go to the Hub tab, enter your hub address, then choose Save and connect.
+      <pre>http://&lt;hub address&gt;:8443</pre>
+      <p class="note">If the name doesn't connect, use the hub's IP address instead.</p></li>
+    <li><b>Reboot again.</b> Kestrel should start and connect without asking for the address.
+      <pre>adb reboot</pre></li>
+    <li><b>Disable AbleSign.</b> Don't uninstall it: Amazon's signage system reinstalls the app the stick was set up with. Disabled, it stays off.
+      <pre>adb shell pm disable-user --user 0 tv.ablesign.app</pre></li>
+  </ol>
+</section>
+
+<section class="page sheet">
+  <h2 style="margin-top:0">Using the remote</h2>
+  <table>
+    <tr><th style="width:1.3in">Button</th><th>What it does</th></tr>
+    <tr><td>Menu</td><td>Opens or closes settings</td></tr>
+    <tr><td>Up / Down</td><td>Moves between tabs and fields</td></tr>
+    <tr><td>Left / Right</td><td>Switches tabs, moves the text cursor, adjusts zoom</td></tr>
+    <tr><td>Select</td><td>Presses a button, ticks a box, opens the keyboard on a text field</td></tr>
+    <tr><td>Back</td><td>Closes the keyboard, then settings; otherwise does nothing</td></tr>
+  </table>
+  <p class="note">Testing with scrcpy: arrows are the D-pad, Alt+M is Menu, Alt+B is Back. For Select, use <code>adb shell input keyevent 23</code>, not Enter.</p>
+
+  <h2>Check and undo</h2>
+  <table>
+    <tr><th style="width:1.5in">To do this</th><th>Run</th></tr>
+    <tr><td class="wrap">See what's on screen</td><td><code style="white-space:normal">adb shell "dumpsys activity activities | grep mResumedActivity"</code></td></tr>
+    <tr><td>Confirm autostart</td><td><code>adb shell cmd companiondevice list 0</code></td></tr>
+    <tr><td class="wrap">Start Kestrel by hand</td><td><code>adb shell am start -n com.kestrel.player/.MainActivity</code></td></tr>
+    <tr><td>Undo autostart</td><td><code style="white-space:normal">adb shell cmd companiondevice disassociate 0 com.kestrel.player 00:00:00:00:00:01</code></td></tr>
+  </table>
+  <p class="note">The "Display over other apps" permission doesn't work for autostart on this stick; it resets at every boot. Leave the stick registered in Amazon's Signage Manager, because removing it involves a factory reset that wipes Kestrel.</p>
+</section>
+</body>
+</html>

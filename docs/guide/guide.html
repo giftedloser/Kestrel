@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kestrel user guide</title>
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+
+<!-- 1. Cover -->
+<section class="page cover">
+  <img class="logo" src="../../admin/src/brand/lockup-light-on-dark.svg" alt="Kestrel">
+  <h1>User guide</h1>
+  <p class="lede">Set up the hub and the screens, fill the library, and run every menu and info screen from one app.</p>
+  <img class="hero" src="images/screens.jpg" alt="">
+  <div class="ver">Version 1.1.2, November 2026</div>
+</section>
+
+<!-- 2. How Kestrel works -->
+<section class="page">
+  <div class="kicker">Start here</div>
+  <h1>How Kestrel works</h1>
+  <p class="lede">Kestrel runs menu and information screens. You manage everything from one app, and each screen keeps playing on its own even when the network drops.</p>
+  <div class="flow">
+    <div class="box"><b>Kestrel Admin</b>The desktop app, or any browser, where you upload content and tell screens what to show</div>
+    <div class="arrow"><i>&rarr;</i>sends changes</div>
+    <div class="box hub"><b>The hub</b>One always-on PC or server. Holds the library and every screen's settings</div>
+    <div class="arrow"><i>&rarr;</i>screens check in every 30 sec</div>
+    <div class="box"><b>Screens</b>A Raspberry Pi, Windows PC, Fire TV, or Android TV, or any smart TV's browser</div>
+  </div>
+  <ul>
+    <li><b>Screens download, they don't stream.</b> A screen downloads the whole item, checks it, and only then switches to it. Video plays smoothly from local storage.</li>
+    <li><b>Outages don't show.</b> If the network or the hub goes down, screens keep playing what they have and keep following their schedules.</li>
+    <li><b>One place to back up.</b> Everything lives in the hub's data folder. Back up that folder and you've backed up the whole system.</li>
+  </ul>
+  <div class="toc">
+    <div><span>1</span>Set up the hub</div><div><span>7</span>Display settings</div>
+    <div><span>2</span>The admin app</div><div><span>8</span>Emergency messages</div>
+    <div><span>3</span>Set up screens</div><div><span>9</span>On the screen: the options panel</div>
+    <div><span>4</span>The content library</div><div><span>10</span>Running it live</div>
+    <div><span>5</span>Managing screens and groups</div><div><span>11</span>Backups and troubleshooting</div>
+    <div><span>6</span>Schedules</div><div></div>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">2</span></div>
+</section>
+
+<!-- 3. Set up the hub -->
+<section class="page">
+  <div class="kicker">Section 1</div>
+  <h1>Set up the hub</h1>
+  <p class="lede">Do this once, on a PC or server that stays on, like a VM on the domain. Screens keep playing if it restarts for updates.</p>
+  <ol class="steps">
+    <li>Install Kestrel Admin with <code>Kestrel-Admin-1.1.2-x64-setup.exe</code>.</li>
+    <li>Open it and choose <b>Set up this PC as the hub</b> under the sign-in box.</li>
+    <li>Pick a data folder on the server's own disk, like <code>D:\Kestrel</code>. Don't use a network share.</li>
+    <li>Choose an admin password. The player token is generated for you, and screens use it to connect.</li>
+    <li>Leave the port at 8443 unless something else uses it, then choose <b>Set up hub</b> and approve the Windows permission prompt.</li>
+  </ol>
+  <figure><img class="shot" src="images/hub-setup.png" style="width:2.9in" alt=""><figcaption>Setting up the hub. It asks for Windows permission once.</figcaption></figure>
+  <p>When it finishes, Kestrel shows the <b>hub address</b> and <b>player token</b>. Copy both somewhere safe, because every screen needs them. From then on the hub starts with Windows, keeps running with nobody signed in, restarts itself if it ever stops, and opens its port in Windows Firewall.</p>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">3</span></div>
+</section>
+
+<!-- 4. HTTPS + The admin app -->
+<section class="page">
+  <div class="call"><p><b>HTTPS.</b> If you have a certificate for the server, add its <code>.pem</code> certificate and key under HTTPS certificate. If it's self-signed, give the same certificate file to the admin app and to each screen when they connect.</p></div>
+  <div class="rule"></div>
+  <div class="kicker">Section 2</div>
+  <h1>The admin app</h1>
+  <p>There are two ways in, and both show the same app.</p>
+  <ul>
+    <li><b>The desktop app.</b> Install Kestrel Admin on any PC you manage screens from, and sign in with the hub address and admin password.</li>
+    <li><b>Any browser.</b> Open <code>http://&lt;hub address&gt;:8443/admin/</code> on any PC, tablet, or phone, and sign in with the admin password. Nothing needs installing. Sign-ins last 12 hours while in use.</li>
+  </ul>
+  <p>Several people can be signed in at once. The app refreshes every 5 seconds, so everyone sees the same thing.</p>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">4</span></div>
+</section>
+
+<!-- 5. Set up screens -->
+<section class="page">
+  <div class="kicker">Section 3</div>
+  <h1>Set up screens</h1>
+  <p class="lede">Each screen runs Kestrel Player, or plays in a smart TV's web browser. A new screen shows its own name until you give it content, which is how you know which screen is which.</p>
+  <figure><img class="shot dark" src="images/tv-waiting.jpg" style="width:3.9in" alt=""><figcaption>A new screen says whether it still needs a hub and what to do next. Press <kbd>O</kbd>, or the remote's <kbd>Menu</kbd> button, to connect it.</figcaption></figure>
+  <table>
+    <tr><th style="width:1.3in">Screen</th><th>How to set it up</th></tr>
+    <tr><td>Raspberry Pi 5</td><td>Flash 64-bit Raspberry Pi OS with desktop, and set the hostname to the screen's name. Copy the <b>Raspberry Pi</b> folder over, run <code>./setup-pi.sh</code> in it, and reboot. The first build takes about 20 minutes. After that, copy <code>kestrel-player</code> to the other Pis.</td></tr>
+    <tr><td>Windows PC</td><td>Run <code>Kestrel-Player-1.1.2-x64-setup.exe</code>. It opens fullscreen. Turn on <b>Start the player when Windows starts</b> in the Actions tab.</td></tr>
+    <tr><td>Fire TV or Android TV</td><td>Allow apps from unknown sources in the device's developer or security settings, then install <code>Kestrel-Player-1.1.2.apk</code> with the Downloader app or <code>adb install</code>. It shows in the apps row. To start it on boot, allow <b>Display over other apps</b> for Kestrel Player.</td></tr>
+    <tr><td>Any smart TV</td><td>No box needed. See the web player below.</td></tr>
+  </table>
+  <p>On a player, open the options panel, go to the <b>Hub</b> tab, and enter the hub address and player token. Devices with no computer name, like a Fire TV, get a generated name you can change in the same tab. The screen appears in the admin app within 30 seconds.</p>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">5</span></div>
+</section>
+
+<!-- 6. Web player -->
+<section class="page">
+  <h2>The web player: any smart TV</h2>
+  <div class="row">
+    <img class="shot" src="images/web-player.png" style="width:2.1in" alt="">
+    <div class="side">
+      <p>In the admin app, add the screen, open it, and choose <b>Get web player link</b>. Type the short link into the TV's web browser, or into a commercial display's URL launcher.</p>
+      <p>It plays the same content, schedules, display settings, and emergency messages as a player box. The browser keeps copies of the files, so short outages don't show. <b>Make a new link</b> retires the old one.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">6</span></div>
+</section>
+
+<!-- 7. The content library -->
+<section class="page">
+  <div class="kicker">Section 4</div>
+  <h1>The content library</h1>
+  <p class="lede">Everything a screen can show lives in the library. A playlist mixes any of these, each with its own time on screen.</p>
+  <table>
+    <tr><th style="width:1.2in">Item</th><th>What it is</th></tr>
+    <tr><td>Images and videos</td><td>PNG, JPG, WebP, GIF, SVG, MP4, and WebM. Videos play to the end.</td></tr>
+    <tr><td>PDF menus</td><td>Each page becomes an image in the playlist.</td></tr>
+    <tr><td>Message slides</td><td>A headline, text, background and text colors, an optional logo or background photo, and an optional clock. Built right in the app.</td></tr>
+    <tr><td>Web links</td><td>A live web page shown by its address, like a weather page or published Google Slides. The screen needs internet, and some sites refuse to be shown inside other apps.</td></tr>
+    <tr><td>Web pages</td><td>A folder with an <code>index.html</code>, like the staff board. Pages lay out at the screen's resolution.</td></tr>
+  </table>
+  <figure><img class="shot" src="images/library.jpg" style="width:100%" alt=""><figcaption>A playlist of two slides and a web link, with its own order and seconds per item.</figcaption></figure>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">7</span></div>
+</section>
+
+<!-- 8. Adding and changing content -->
+<section class="page">
+  <div class="kicker">Section 4, continued</div>
+  <h1>Adding and changing content</h1>
+  <div class="row">
+    <img class="shot" src="images/new-content.png" style="width:2.1in" alt="">
+    <div class="side">
+      <h2>Add content</h2>
+      <p>Choose <b>New content</b>, pick <b>Files</b>, <b>Message slide</b>, or <b>Web link</b>, and name it like <code>venue/item</code>, for example <code>harbor-grill/lunch</code>. You can also drag files from File Explorer onto the library or onto a playlist.</p>
+      <h2>Change the order and timing</h2>
+      <p>Use the arrows to move items, the pencil to edit a slide, and the trash can to remove one (click it twice). Type seconds next to any item, and choose <b>Save order and timing</b>. Leave seconds blank to use the screen's default.</p>
+      <h2>Add to a playlist</h2>
+      <p><b>Add files</b>, <b>Add slide</b>, and <b>Add link</b> add to the end. Changes don't reach screens until you push, so you can stage a new menu ahead of time.</p>
+    </div>
+  </div>
+  <div class="row" style="margin-top:10pt">
+    <img class="shot" src="images/edit-slide.png" style="width:2.1in" alt="">
+    <div class="side">
+      <h2>Message slides</h2>
+      <p>The preview at the top shows the slide the way a TV will. Text scales with the screen, so it reads from across the room.</p>
+      <p>Choose <b>Edit</b> on any slide in a playlist to change it later.</p>
+      <h2>Delete content</h2>
+      <p>You can't delete an item while a screen is showing it. Push something else to those screens first.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">8</span></div>
+</section>
+
+<!-- 9. Managing screens and groups -->
+<section class="page">
+  <div class="kicker">Section 5</div>
+  <h1>Managing screens and groups</h1>
+  <p class="lede">The Screens tab shows every screen as a tile with a live screenshot, sorted into groups.</p>
+  <figure><img class="shot" src="images/screens.jpg" style="width:100%" alt=""><figcaption>Screens grouped by venue. Tiles show a screenshot from the last 15 minutes.</figcaption></figure>
+  <table>
+    <tr><th style="width:1.3in">Status</th><th>What it means</th></tr>
+    <tr><td><i class="sq" style="background:var(--good)"></i>Showing latest</td><td>The screen has everything it's been sent and is showing it.</td></tr>
+    <tr><td><i class="sq" style="background:var(--warn)"></i>Updating</td><td>It's downloading what you pushed. It switches over within about 30 seconds.</td></tr>
+    <tr><td><i class="sq" style="background:var(--red)"></i>Offline</td><td>It hasn't checked in for 90 seconds. It's still playing its last content if the TV is on.</td></tr>
+    <tr><td><i class="sq" style="background:var(--idle)"></i>No content</td><td>It's connected but nothing has been pushed to it yet.</td></tr>
+  </table>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">9</span></div>
+</section>
+
+<!-- 10. Section 5 continued -->
+<section class="page">
+  <div class="kicker">Section 5, continued</div>
+  <div class="row">
+    <img class="shot" src="images/add-screen.png" style="width:2.1in" alt="">
+    <div class="side">
+      <h2>Add, edit, and remove screens</h2>
+      <p>Screens add themselves when they first check in. Use <b>Add screen</b> to set one up before it's plugged in, or to make a web player screen. Choose <b>Edit</b> on a screen to change its name, group, or location. <b>Remove screen</b> takes it off the list, and it comes back if it checks in again.</p>
+      <h2>Groups</h2>
+      <p>Give screens a group, usually the venue. Each group has <b>Refresh group</b> and <b>Push to group</b>. From any screen in a group, <b>Copy display and schedule to the rest of the group</b> copies its setup to the others.</p>
+      <h2>Find a screen</h2>
+      <p>The chips above the screens show <b>All</b>, <b>Needs attention</b>, <b>Offline</b>, or <b>Updating</b>. Type in <b>Search screens</b>, or press <kbd>/</kbd>, to find one by name, group, location, or content. Until the basics are done, a <b>Get started</b> checklist sits at the top.</p>
+    </div>
+  </div>
+  <h2>Push, refresh, and roll back</h2>
+  <ul>
+    <li><b>Push</b> sends a screen its content. <b>Push latest files</b> sends the newest version after you've changed an item in the library.</li>
+    <li><b>Refresh screen</b> reloads what's on screen without changing it. Use it when a web page looks stuck.</li>
+    <li><b>Roll back</b> puts the previous version back. Screens keep their last versions, so rolling back is instant.</li>
+    <li><b>Push updates to all</b> and <b>Refresh all screens</b> act on every screen. Both ask for a second click.</li>
+  </ul>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">10</span></div>
+</section>
+
+<!-- 11. Schedules -->
+<section class="page">
+  <div class="kicker">Section 6</div>
+  <h1>Schedules</h1>
+  <p class="lede">A schedule shows different content at different times, like breakfast until 11 on weekdays. Outside every time slot, the screen shows its main content.</p>
+  <div class="row">
+    <img class="shot" src="images/schedule.png" style="width:2.1in" alt="">
+    <div class="side">
+      <ul>
+        <li>Open <b>Schedule</b> in the screen's details, pick the days, a start and end time, and what to show, then choose <b>Save schedule</b>.</li>
+        <li>If two slots overlap, the higher one wins.</li>
+        <li>An end time earlier than the start runs past midnight. A Friday slot from 10 PM to 2 AM runs into Saturday morning.</li>
+        <li>Screens switch on their own clock. Everything they're scheduled to show is already downloaded, so schedules keep working with the network down.</li>
+        <li>While a time slot is active, the screen's Showing line says <b>(scheduled)</b>.</li>
+      </ul>
+      <div class="call"><p><b>Tip.</b> Set up the schedule on one screen in a venue, then use <b>Copy display and schedule</b> to apply it to the whole group.</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">11</span></div>
+</section>
+
+<!-- 12. Display settings -->
+<section class="page">
+  <div class="kicker">Section 7</div>
+  <h1>Display settings</h1>
+  <p class="lede">Each screen has its own display settings, under Display on the screen's panel.</p>
+  <div class="row">
+    <img class="shot" src="images/display.png" style="width:2.1in" alt="">
+    <div class="side">
+      <table>
+        <tr><th style="width:1.1in">Setting</th><th>Use it for</th></tr>
+        <tr><td>Orientation</td><td>Landscape or portrait, plus flipped versions for TVs mounted upside down.</td></tr>
+        <tr><td>Resolution</td><td>1080p suits most screens. On a Pi this also sets the TV output, which keeps a 4K TV from slowing the Pi down.</td></tr>
+        <tr><td>Fit</td><td><b>Fit</b> shows everything, with bars if needed. <b>Fill</b> covers the screen and may crop. <b>Stretch</b> fills it and may distort.</td></tr>
+        <tr><td>Zoom</td><td>For TVs that cut off the edges. Lower it until everything fits, or raise it to hide black borders.</td></tr>
+        <tr><td>Loop</td><td>Repeats playlists and single videos. Turn it off to stop on the last item.</td></tr>
+        <tr><td>Seconds per image</td><td>How long each image stays up, unless the playlist sets its own time.</td></tr>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">12</span></div>
+</section>
+
+<!-- 13. Emergency messages -->
+<section class="page">
+  <div class="kicker">Section 8</div>
+  <h1>Emergency messages</h1>
+  <p class="lede">One message over every screen, or one group's screens, until you clear it. Use it for closures, weather, or evacuations.</p>
+  <div class="row">
+    <img class="shot" src="images/message.png" style="width:1.65in" alt="">
+    <div class="side">
+      <ol class="steps">
+        <li>Choose <b>Message on screens</b> at the top of the admin app.</li>
+        <li>Pick <b>Emergency</b>, <b>Notice</b>, or <b>Info</b>, write a headline and optional details, and choose every screen or one group.</li>
+        <li>Choose <b>Show on screens</b>, then click again to confirm. Screens show it within 30 seconds.</li>
+        <li>A colored bar stays across the admin app while it's up. Choose <b>Clear message</b> to take it down.</li>
+      </ol>
+      <p>Screens that are offline show the message as soon as they reconnect.</p>
+    </div>
+  </div>
+  <figure><img class="shot" src="images/tv-alert.jpg" style="width:100%" alt=""><figcaption>What screens show. It covers the content and any schedule until it's cleared.</figcaption></figure>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">13</span></div>
+</section>
+
+<!-- 14. The options panel -->
+<section class="page">
+  <div class="kicker">Section 9</div>
+  <h1>On the screen: the options panel</h1>
+  <p class="lede">Press <kbd>O</kbd> on a keyboard, or the <kbd>Menu</kbd> button on a TV remote. The arrow keys move between controls. Press it again or <kbd>Esc</kbd> to close, and it closes by itself after 2 minutes.</p>
+  <div class="row">
+    <figure style="width:2.75in"><img class="shot dark" src="images/panel-status.png" style="width:100%" alt=""><figcaption><b>Status.</b> Hub connection, last check-in, what's showing, and Check in now.</figcaption></figure>
+    <figure style="width:2.75in"><img class="shot dark" src="images/panel-display.png" style="width:100%" alt=""><figcaption><b>Display.</b> Change the display on this screen only. <b>Use hub settings</b> undoes it.</figcaption></figure>
+  </div>
+  <div class="row">
+    <figure style="width:2.2in"><img class="shot dark" src="images/panel-wifi.png" style="width:100%" alt=""><figcaption><b>Wifi</b> (Pi only). Find networks and connect.</figcaption></figure>
+    <div class="side">
+      <p><b>Hub.</b> The screen name, hub address, player token, and certificate. This is where a new screen gets connected.</p>
+      <p><b>Actions.</b> Exit or return to fullscreen, start with Windows, and close the player. On a Pi the player restarts itself two seconds after it closes.</p>
+      <p>In the web player, the panel has Status and Display only.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">14</span></div>
+</section>
+
+<!-- 15. Running it live -->
+<section class="page">
+  <div class="kicker">Section 10</div>
+  <h1>Running it live</h1>
+  <h2>Change a menu during service</h2>
+  <ol class="steps">
+    <li>In the Library, select the item and add, replace, or edit what's in it.</li>
+    <li>Choose <b>Push latest to its screens</b>. Every screen showing it switches within about 30 seconds.</li>
+    <li>Check the tiles. Once the screenshot shows the new version, you're done. If it's wrong, <b>Roll back</b> on the screen.</li>
+  </ol>
+  <h2>Put the same thing on a whole venue</h2>
+  <p>Choose <b>Push to group</b> on the venue's group and pick the content. This leaves each screen's schedule and display settings alone.</p>
+  <h2>Something looks wrong on a screen</h2>
+  <ol class="steps">
+    <li>Check the screen's tile. The screenshot shows what the screen is showing right now, and <b>Take screenshot</b> gets a fresh one.</li>
+    <li>Try <b>Refresh screen</b>.</li>
+    <li>If it's offline, check power and network at the TV. It picks up where it left off when it's back.</li>
+  </ol>
+  <h2>Daily check</h2>
+  <p>Open the Screens tab. The count at the top shows how many screens are online, offline, and updating. Anything red deserves a look.</p>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">15</span></div>
+</section>
+
+<!-- 16. Backups and troubleshooting -->
+<section class="page">
+  <div class="kicker">Section 11</div>
+  <h1>Backups and troubleshooting</h1>
+  <h2>Backups and moving the hub</h2>
+  <p>Include the hub's data folder in the server's normal backup. To move the hub, copy the folder to the new machine, run <b>Set up this PC as the hub</b> there with the same folder, and point screens at the new address from their Hub tab.</p>
+  <table>
+    <tr><th style="width:1.7in">Problem</th><th>What to do</th></tr>
+    <tr><td>Can't sign in</td><td>Check the hub address and port. On the hub machine, confirm the Kestrel Hub task is running in Task Scheduler. Errors are logged in <code>hub.log</code> in the data folder.</td></tr>
+    <tr><td>Token rejected</td><td>Open the options panel, go to Hub, and re-enter the player token from hub setup.</td></tr>
+    <tr><td>Stuck on Updating</td><td>It's still downloading. Large videos take longer. If it stays that way, check the screen's network.</td></tr>
+    <tr><td>Edges cut off</td><td>The TV is overscanning. Lower the screen's Zoom, or turn off overscan in the TV's picture settings.</td></tr>
+    <tr><td>Sideways or upside down</td><td>Set the screen's Orientation.</td></tr>
+    <tr><td>Wrong content at a certain time</td><td>Check the screen's schedule. Overlapping slots follow the top one, and slots that end before they start run past midnight.</td></tr>
+    <tr><td>Web link shows blank</td><td>That site refuses to be shown inside other apps. Use a different page, or a screenshot of it as an image.</td></tr>
+    <tr><td>Fire TV doesn't start on boot</td><td>Allow Display over other apps for Kestrel Player in the device's app settings.</td></tr>
+  </table>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">16</span></div>
+</section>
+
+<!-- 17. Quick reference -->
+<section class="page">
+  <div style="border:1pt solid var(--ink); padding:12pt 14pt 4pt">
+    <h2 style="margin-top:0">Quick reference</h2>
+    <table style="margin-bottom:6pt">
+      <tr><td style="width:1.3in">Screen options</td><td>Press <kbd>O</kbd>, or the remote's <kbd>Menu</kbd> button. <kbd>Esc</kbd> closes it.</td></tr>
+      <tr><td>Browser admin</td><td><code>http://&lt;hub&gt;:8443/admin/</code></td></tr>
+      <tr><td>Web player</td><td><code>http://&lt;hub&gt;:8443/p/&lt;code&gt;</code>, from the screen's Web player section</td></tr>
+      <tr><td>Check-ins</td><td>Every 30 seconds. Changes land within about half a minute.</td></tr>
+      <tr><td>Screenshots</td><td>Every 2 minutes, or on demand with Take screenshot.</td></tr>
+      <tr><td>Offline after</td><td>90 seconds without a check-in.</td></tr>
+      <tr><td>Everything to back up</td><td>The hub's data folder.</td></tr>
+    </table>
+  </div>
+  <div class="foot"><span>Kestrel user guide</span><span class="n">17</span></div>
+</section>
+
+</body>
+</html>

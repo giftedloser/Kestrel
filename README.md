@@ -108,7 +108,7 @@ To run the hub on a Linux server, build the admin app there and run `kestrel-adm
 | `player-app/` | Kestrel Player. `src/lib.rs` handles check-ins, downloads, schedules, and screenshots. `src/stage.html` draws the screen and the options panel, and the hub serves it as the web player too. `android/` holds the Android TV pieces. |
 | `player/` | The Raspberry Pi installer. |
 | `setup-pi.sh` | Builds and installs the player on a Raspberry Pi in one step. |
-| `docs/` | The user guide, the quick setup cards, the release README, and images. |
+| `docs/` | The user guide, the quick setup cards, the release README, and images. Their HTML sources are in `docs/guide`; `docs/guide/build.ps1` prints them to PDF. |
 | `test_kestrel.py` | The hub test suite. |
 
 </details>
