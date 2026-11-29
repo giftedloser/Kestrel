@@ -1,6 +1,6 @@
 // Fake hub for previewing the UI in a browser during development (and for the user guide screenshots).
 // Never bundled into the app: hub.ts only imports it when running outside Tauri in dev mode.
-import breakroom from "./demo-assets/breakroom.png?url";
+import staffBoard from "./demo-assets/staff-board.png?url";
 import type { HubState, Item, Player, Settings } from "./hub";
 
 const now = () => Date.now() / 1000;
@@ -67,7 +67,7 @@ export async function demo<T>(cmd: string, args: Record<string, unknown>): Promi
   }
   if (cmd === "setup_hub") return "http://signage-hub:8443" as T;
   if (cmd === "api_bytes") {
-    if (path.startsWith("/api/shot")) return (await (await fetch(breakroom)).arrayBuffer()) as T;
+    if (path.startsWith("/api/shot")) return (await (await fetch(staffBoard)).arrayBuffer()) as T;
     const q = new URLSearchParams(path.split("?")[1]);
     const text = texts[`${q.get("name")}/${q.get("path")}`];
     if (text) return new TextEncoder().encode(JSON.stringify(text)).buffer as T;
