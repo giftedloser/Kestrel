@@ -24,7 +24,7 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "LoserLabs",
+    "publisher": "LoserLabs LLC",
     "shortDescription": "Kestrel screen player",
     "windows": {
       "nsis": {

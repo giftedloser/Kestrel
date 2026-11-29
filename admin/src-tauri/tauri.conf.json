@@ -35,7 +35,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "publisher": "LoserLabs",
+    "publisher": "LoserLabs LLC",
     "shortDescription": "Manage Kestrel screens",
     "windows": {
       "nsis": {
