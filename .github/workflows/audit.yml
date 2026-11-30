@@ -1,4 +1,3 @@
-# Copy to .github/workflows/audit.yml in Kestrel.
 name: Dependency audit
 
 on:
