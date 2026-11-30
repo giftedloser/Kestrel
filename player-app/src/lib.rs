@@ -388,6 +388,18 @@ pub fn save_player_token(home: &Path, token: &str) -> Result<(), String> {
     write_saved_settings(&home.join("config.json"), &saved.to_string()).map_err(|e| e.to_string())
 }
 
+/// Once a check-in with this screen's own token succeeds, the hub has confirmed it, so the shared token
+/// comes out of config.json: a screen taken off the wall then gives up only its own token, which Kestrel
+/// Admin can revoke. Nothing changes if the saved own token is no longer `own` (a new token was typed in
+/// meanwhile). KESTREL_TOKEN in the environment is left alone. True when config.json changed.
+pub fn forget_shared_token(home: &Path, own: &str) -> Result<bool, String> {
+    let mut saved = read_connection(home)?;
+    if own.is_empty() || saved["player_token"].as_str() != Some(own) || saved.get("token").is_none() { return Ok(false) }
+    saved.as_object_mut().map(|o| o.remove("token"));
+    write_saved_settings(&home.join("config.json"), &saved.to_string()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// One check-in with the hub.
 pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String> {
     fs::create_dir_all(&cfg.home).map_err(|e| e.to_string())?;
@@ -460,6 +472,9 @@ fn install_needed(cfg: &Config, needed: &[String]) -> Result<(), String> {
 /// Synchronous sync for CLI callers and integration tests. The window polls controls separately.
 pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
     let (mut outcome, needed) = check_in_controls(cfg)?;
+    if cfg.own_token {
+        forget_shared_token(&cfg.home, &cfg.token)?;
+    }
     if let Some(token) = &outcome.player_token {
         save_player_token(&cfg.home, token)?;
     }
@@ -1359,6 +1374,13 @@ pub fn run() {
                                     let first_connection = !st.ok;
                                     (st.ok, st.message) = (true, "Connected".into());
                                     drop(st);
+                                    // This screen's own token just worked, so the shared token isn't needed on it any more.
+                                    if cfg.own_token {
+                                        let _save = sync.settings_save.lock().unwrap();
+                                        if let Err(e) = forget_shared_token(&sync.home, &cfg.token) {
+                                            sync.status.lock().unwrap().message = format!("Couldn't remove the shared token from this screen: {e}");
+                                        }
+                                    }
                                     // Pairing: keep the token the hub issued to this screen and use it from now on.
                                     if let Some(token) = &outcome.player_token {
                                         let _save = sync.settings_save.lock().unwrap();
@@ -1451,7 +1473,17 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         assert_eq!((cfg.token.as_str(), cfg.own_token), ("issued-to-lobby", true));
         save_connection_settings(&shared, "http://127.0.0.1:9".into(), String::new(), String::new(), None).unwrap();
         assert!(Config::load(&home).unwrap().own_token, "a blank token keeps this screen's own");
+        // Once the own token is confirmed, the shared token comes out of config.json, and only then.
+        assert!(!forget_shared_token(&home, "some-other-token").unwrap(), "not the saved own token");
+        assert!(read_connection(&home).unwrap()["token"] == "shared-token");
+        assert!(forget_shared_token(&home, "issued-to-lobby").unwrap());
+        let saved = read_connection(&home).unwrap();
+        assert!(saved.get("token").is_none() && saved["player_token"] == "issued-to-lobby" && saved["server"] == "http://127.0.0.1:9");
+        assert!(!forget_shared_token(&home, "issued-to-lobby").unwrap(), "nothing left to remove");
+        let cfg = Config::load(&home).unwrap();
+        assert_eq!((cfg.token.as_str(), cfg.own_token), ("issued-to-lobby", true), "the screen still loads with its own token");
         save_connection_settings(&shared, "http://127.0.0.1:9".into(), "new-shared-token".into(), String::new(), None).unwrap();
+        assert!(!forget_shared_token(&home, "issued-to-lobby").unwrap(), "a token typed in meanwhile is kept");
         let cfg = Config::load(&home).unwrap();
         assert_eq!((cfg.token.as_str(), cfg.own_token), ("new-shared-token", false), "a typed token replaces it, and the screen pairs again");
         fs::remove_dir_all(home).unwrap();

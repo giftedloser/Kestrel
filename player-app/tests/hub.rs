@@ -80,6 +80,8 @@ fn push_update_rollback_reload() {
     let cfg = Config::load(&home).unwrap();
     assert!(cfg.own_token && cfg.token != "tok" && cfg.token.len() == 64, "the hub issued this screen its own token");
     assert!(!check_in_once(&cfg).unwrap().reload, "its own token works");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap()).unwrap();
+    assert!(saved.get("token").is_none() && saved["player_token"] == cfg.token.as_str(), "config.json holds only this screen's own token");
     let shared = reqwest::blocking::Client::new().post(format!("http://127.0.0.1:{port}/api/checkin")).header("X-Kestrel-Token", "tok")
         .json(&serde_json::json!({"host": "grill-menu-1"})).send().unwrap().status().as_u16();
     assert_eq!(shared, 403, "once paired, the shared token no longer speaks for this screen");
