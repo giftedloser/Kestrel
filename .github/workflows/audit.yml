@@ -18,7 +18,7 @@ jobs:
       matrix:
         dir: [admin/src-tauri, player-app]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -32,7 +32,7 @@ jobs:
       matrix:
         dir: [admin, player-app]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
