@@ -12,7 +12,7 @@
 
   <h2>Before you start</h2>
   <ul>
-    <li>The Kestrel APK (<code>Kestrel-Player-1.1.2.apk</code>).</li>
+    <li>The Kestrel APK (<code>Kestrel-Player-1.2.0.apk</code>).</li>
     <li>A PC with adb or ADB AppControl.</li>
     <li>The stick connected by USB or wireless debugging. <code>adb devices</code> shows it as <code>AFKLNK</code>.</li>
     <li>The stick already past Amazon's first-run screens.</li>
@@ -21,7 +21,7 @@
   <h2>Setup steps</h2>
   <ol>
     <li><b>Install Kestrel.</b> <code>-r</code> keeps saved settings when updating.
-      <pre>adb install -r Kestrel-Player-1.1.2.apk</pre></li>
+      <pre>adb install -r Kestrel-Player-1.2.0.apk</pre></li>
     <li><b>Open Kestrel once.</b> Android won't start an app at boot until it has been opened.
       <pre>adb shell am start -n com.kestrel.player/.MainActivity</pre></li>
     <li><b>Turn on autostart.</b> This pairs Kestrel with a made-up device address, which lets it open itself at boot.

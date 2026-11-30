@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-11-30)
 
 Security fixes from the November 2026 review.
 

@@ -13,7 +13,7 @@
   <h1>User guide</h1>
   <p class="lede">Set up the hub and the screens, fill the library, and run every menu and info screen from one app.</p>
   <img class="hero" src="images/screens.jpg" alt="">
-  <div class="ver">Version 1.1.2, November 2026</div>
+  <div class="ver">Version 1.2.0, November 2026</div>
 </section>
 
 <!-- 2. How Kestrel works -->
@@ -50,7 +50,7 @@
   <h1>Set up the hub</h1>
   <p class="lede">Do this once, on a PC or server that stays on, like a VM on the domain. Screens keep playing if it restarts for updates.</p>
   <ol class="steps">
-    <li>Install Kestrel Admin with <code>Kestrel-Admin-1.1.2-x64-setup.exe</code>.</li>
+    <li>Install Kestrel Admin with <code>Kestrel-Admin-1.2.0-x64-setup.exe</code>.</li>
     <li>Open it and choose <b>Set up this PC as the hub</b> under the sign-in box.</li>
     <li>Pick a new, empty data folder on the server's own disk, like <code>D:\Kestrel</code>. Don't use a network share. Setup limits the folder to administrators and the hub.</li>
     <li>Choose an admin password. The player token is generated for you, and screens use it to connect. Each screen then gets a token of its own, which you can revoke in Settings.</li>
@@ -85,8 +85,8 @@
   <table>
     <tr><th style="width:1.3in">Screen</th><th>How to set it up</th></tr>
     <tr><td>Raspberry Pi 5</td><td>Flash 64-bit Raspberry Pi OS with desktop, and set the hostname to the screen's name. Copy the <b>Raspberry Pi</b> folder over, run <code>./setup-pi.sh</code> in it, and reboot. The first build takes about 20 minutes. After that, copy <code>kestrel-player</code> to the other Pis.</td></tr>
-    <tr><td>Windows PC</td><td>Run <code>Kestrel-Player-1.1.2-x64-setup.exe</code>. It opens fullscreen. Turn on <b>Start the player when Windows starts</b> in the Actions tab.</td></tr>
-    <tr><td>Fire TV or Android TV</td><td>Allow apps from unknown sources in the device's developer or security settings, then install <code>Kestrel-Player-1.1.2.apk</code> with the Downloader app or <code>adb install</code>. It shows in the apps row. To start it on boot, allow <b>Display over other apps</b> for Kestrel Player.</td></tr>
+    <tr><td>Windows PC</td><td>Run <code>Kestrel-Player-1.2.0-x64-setup.exe</code>. It opens fullscreen. Turn on <b>Start the player when Windows starts</b> in the Actions tab.</td></tr>
+    <tr><td>Fire TV or Android TV</td><td>Allow apps from unknown sources in the device's developer or security settings, then install <code>Kestrel-Player-1.2.0.apk</code> with the Downloader app or <code>adb install</code>. It shows in the apps row. To start it on boot, allow <b>Display over other apps</b> for Kestrel Player.</td></tr>
     <tr><td>Any smart TV</td><td>No box needed. See the web player below.</td></tr>
   </table>
   <p>On a player, open the options panel, go to the <b>Hub</b> tab, and enter the hub address and player token, and the certificate fingerprint under Hub certificate. Devices with no computer name, like a Fire TV, get a generated name you can change in the same tab. The screen appears in the admin app within 30 seconds.</p>
