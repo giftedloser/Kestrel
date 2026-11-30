@@ -75,6 +75,14 @@ fn push_update_rollback_reload() {
 
     assert!(!check_in_once(&cfg).unwrap().reload, "nothing assigned yet");
     assert!(stage(&home).contains(r#""kind":"none""#), "unassigned screen shows the waiting page");
+    // K5: the first check-in pairs. The screen keeps the token the hub issued and uses it from then on.
+    assert!(!cfg.own_token);
+    let cfg = Config::load(&home).unwrap();
+    assert!(cfg.own_token && cfg.token != "tok" && cfg.token.len() == 64, "the hub issued this screen its own token");
+    assert!(!check_in_once(&cfg).unwrap().reload, "its own token works");
+    let shared = reqwest::blocking::Client::new().post(format!("http://127.0.0.1:{port}/api/checkin")).header("X-Kestrel-Token", "tok")
+        .json(&serde_json::json!({"host": "grill-menu-1"})).send().unwrap().status().as_u16();
+    assert_eq!(shared, 403, "once paired, the shared token no longer speaks for this screen");
 
     assert_eq!(admin(port, "push", serde_json::json!({"host": "grill-menu-1", "content": "harbor-grill/lunch"})), 200);
     assert!(check_in_once(&cfg).unwrap().reload);

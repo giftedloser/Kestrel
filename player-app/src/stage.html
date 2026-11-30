@@ -533,6 +533,7 @@ async function refresh() {
     ['Hub', info.server || 'Not set up', info.server ? '' : 'warn'],
     ['Connection', info.ok ? 'Connected' : info.message, info.ok ? 'good' : 'bad'],
     ['Last check-in', ago(info.lastCheck)],
+    ...(info.web ? [] : [['Token', info.ownToken ? "This screen's own" : info.hasToken ? 'Shared, pairs at the next check-in' : 'None']]),
     ['Showing', m.release ? m.release.replace(/-[0-9a-f]{12}$/, '') + (m.scheduled ? ' (scheduled)' : '') : 'Nothing yet'],
     ['Schedule', m.slots ? `${m.slots} time ${m.slots === 1 ? 'slot' : 'slots'}` : 'None'],
     ['Type', { page: 'Web page', playlist: `Playlist, ${m.files.length} items`, none: 'None' }[m.kind]],

@@ -53,6 +53,8 @@ pub fn hostname(home: &Path) -> String {
 pub struct Config {
     pub server: String,
     pub token: String,
+    /// True when token is this screen's own, issued by the hub at pairing, rather than the shared one.
+    pub own_token: bool,
     pub ca: String,
     pub home: PathBuf,
     pub host: String,
@@ -83,7 +85,10 @@ impl Config {
         }
         Ok(Config {
             server,
-            token: get("KESTREL_TOKEN", "token").ok_or("No player token yet. Press O to connect this screen.")?,
+            // This screen's own token, once the hub has issued one, comes before the shared token.
+            own_token: saved["player_token"].as_str().is_some_and(|t| !t.trim().is_empty()),
+            token: saved["player_token"].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                .or_else(|| get("KESTREL_TOKEN", "token")).ok_or("No player token yet. Press O to connect this screen.")?,
             ca,
             home: home.to_path_buf(),
             host: hostname(home),
@@ -371,6 +376,16 @@ pub fn apply_schedule(home: &Path) -> bool {
 pub struct Outcome {
     pub reload: bool,
     pub screenshot: bool,
+    /// This screen's own token, when the hub issued one at this check-in. Save it with save_player_token.
+    pub player_token: Option<String>,
+}
+
+/// Keeps the token the hub issued to this screen. From then on the screen uses it instead of the shared one.
+pub fn save_player_token(home: &Path, token: &str) -> Result<(), String> {
+    let mut saved = read_connection(home)?;
+    saved["player_token"] = json!(token);
+    fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    write_saved_settings(&home.join("config.json"), &saved.to_string()).map_err(|e| e.to_string())
 }
 
 /// One check-in with the hub.
@@ -383,12 +398,12 @@ pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String>
         .post(format!("{}/api/checkin", cfg.server))
         .header("X-Kestrel-Token", &cfg.token)
         .json(&json!({ "host": cfg.host, "version": state["release"], "uptime": uptime(), "override": overridden, "player": format!("{} {VERSION}", if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Raspberry Pi" }),
-                       "have": installed(&cfg.home), "showing": current(&cfg.home) }))
+                       "have": installed(&cfg.home), "showing": current(&cfg.home), "pair": !cfg.own_token }))
         .send()
         .and_then(|r| r.error_for_status())
         .and_then(|r| r.json())
         .map_err(|e| match e.status().map(|s| s.as_u16()) {
-            Some(403) => "The hub rejected this screen's token. Press O and check the token.".to_string(),
+            Some(403) => "The hub rejected this screen's token. It may have been revoked in Kestrel Admin. Press O and check the token.".to_string(),
             _ => format!("Can't reach the hub: {e}"),
         })?;
 
@@ -417,7 +432,8 @@ pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String>
     }
     write_atomic(&cfg.home.join("state.json"), &state.to_string()).map_err(|e| e.to_string())?;
     changed |= apply_schedule(&cfg.home);
-    Ok((Outcome { reload: changed, screenshot }, needed))
+    let player_token = want["player_token"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+    Ok((Outcome { reload: changed, screenshot, player_token }, needed))
 }
 
 fn release_ids(state: &Value) -> Vec<String> {
@@ -442,6 +458,9 @@ fn install_needed(cfg: &Config, needed: &[String]) -> Result<(), String> {
 /// Synchronous sync for CLI callers and integration tests. The window polls controls separately.
 pub fn check_in_once(cfg: &Config) -> Result<Outcome, String> {
     let (mut outcome, needed) = check_in_controls(cfg)?;
+    if let Some(token) = &outcome.player_token {
+        save_player_token(&cfg.home, token)?;
+    }
     install_needed(cfg, &needed)?;
     outcome.reload |= apply_schedule(&cfg.home);
     Ok(outcome)
@@ -796,6 +815,7 @@ async fn info(shared: tauri::State<'_, Arc<Shared>>) -> Result<Value, String> {
         "manifest": manifest(&shared.home, cfg.as_ref().map_or(shared.host.as_str(), |c| c.host.as_str())),
         "server": cfg.as_ref().map(|c| c.server.clone()),
         "hasToken": cfg.as_ref().is_some_and(|c| !c.token.is_empty()),
+        "ownToken": cfg.as_ref().is_some_and(|c| c.own_token),
         "ca": cfg.as_ref().map(|c| c.ca.clone()).unwrap_or_default(),
         "ok": st.ok,
         "lastCheck": st.last.map(|t| t.elapsed().as_secs()),
@@ -824,6 +844,8 @@ fn save_connection_settings(shared: &Shared, server: String, token: String, ca: 
     saved["server"] = json!(server);
     if !token.trim().is_empty() {
         saved["token"] = json!(token.trim()); // blank keeps the current token
+        // A token typed here replaces this screen's own token too, and the screen pairs again with it.
+        saved.as_object_mut().map(|o| o.remove("player_token"));
     }
     saved["ca"] = json!(ca.trim());
     let name = name.unwrap_or_default().trim().to_string();
@@ -1311,6 +1333,14 @@ pub fn run() {
                                     let first_connection = !st.ok;
                                     (st.ok, st.message) = (true, "Connected".into());
                                     drop(st);
+                                    // Pairing: keep the token the hub issued to this screen and use it from now on.
+                                    if let Some(token) = &outcome.player_token {
+                                        let _save = sync.settings_save.lock().unwrap();
+                                        match save_player_token(&sync.home, token).and_then(|_| Config::load(&sync.home)) {
+                                            Ok(c) => *sync.cfg.lock().unwrap() = Some(Arc::new(c)),
+                                            Err(e) => sync.status.lock().unwrap().message = format!("Couldn't keep this screen's own token: {e}"),
+                                        }
+                                    }
                                     if outcome.reload || first_connection { let _ = window.eval("window.kestrelReload ? kestrelReload() : location.reload()"); }
                                     if needed.iter().any(|r| !cfg.home.join("releases").join(r).is_dir()) {
                                         let _ = downloads.try_send((cfg.clone(), needed));
@@ -1353,6 +1383,29 @@ zj0EAwIDSAAwRQIhAOg89+A2iw5FVFU+U0V4fu+NmPDWV2md3gSUWq4S+Bq4AiB8
 XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
 -----END CERTIFICATE-----
 ";
+
+    #[test]
+    fn own_token_comes_first_and_a_new_shared_token_pairs_again() {
+        let home = std::env::temp_dir().join(format!("kestrel-own-token-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let (wake, _receiver) = mpsc::channel();
+        let shared = Shared {
+            home: home.clone(), host: "lobby".into(), cfg: Mutex::new(None),
+            status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
+            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()),
+        };
+        save_connection_settings(&shared, "http://127.0.0.1:9".into(), "shared-token".into(), String::new(), Some("lobby".into())).unwrap();
+        assert!(!Config::load(&home).unwrap().own_token);
+        save_player_token(&home, "issued-to-lobby").unwrap();
+        let cfg = Config::load(&home).unwrap();
+        assert_eq!((cfg.token.as_str(), cfg.own_token), ("issued-to-lobby", true));
+        save_connection_settings(&shared, "http://127.0.0.1:9".into(), String::new(), String::new(), None).unwrap();
+        assert!(Config::load(&home).unwrap().own_token, "a blank token keeps this screen's own");
+        save_connection_settings(&shared, "http://127.0.0.1:9".into(), "new-shared-token".into(), String::new(), None).unwrap();
+        let cfg = Config::load(&home).unwrap();
+        assert_eq!((cfg.token.as_str(), cfg.own_token), ("new-shared-token", false), "a typed token replaces it, and the screen pairs again");
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn fingerprints_match_openssl_and_accept_what_people_type() {

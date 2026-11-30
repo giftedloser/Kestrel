@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { connect, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type SetupResult } from "./hub";
+import { allowPlayer, connect, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, revokePlayer, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type SetupResult } from "./hub";
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
@@ -327,14 +327,51 @@ function PlayerToken() {
         <div><button type="button" className="btn sm" disabled={busy} onClick={() => load()}>Show token</button></div>
       )}
       {token !== undefined && (
-        <div><ConfirmButton className="link" label="Make a new token" confirm="Click again. Every screen needs the new token." disabled={busy} onConfirm={() => load(true)} /></div>
+        <div><ConfirmButton className="link" label="Make a new token" confirm="Click again. Screens with their own token keep working. The rest need the new one." disabled={busy} onConfirm={() => load(true)} /></div>
       )}
       {error && <p className="error">{error}</p>}
     </div>
   );
 }
 
-function Settings({ url, hub, onClose, onSignOut }: { url: string; hub: HubState; onClose: () => void; onSignOut: () => void }) {
+const PAIRING = { own: "Own token", shared: "Shared token", pairing: "Pairing", revoked: "Revoked" } as const;
+
+/** Each screen's token: its own once it pairs, the shared one until then. Revoke cuts one screen off. */
+function ScreenTokens({ hub, refresh }: { hub: HubState; refresh: () => Promise<void> }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const screens = hub.players.filter((p) => p.player !== "web");
+  const run = async (host: string, action: (host: string) => Promise<unknown>) => {
+    setBusy(host);
+    setError("");
+    try { await action(host); await refresh(); }
+    catch (e) { setError(String(e)); }
+    finally { setBusy(""); }
+  };
+  if (!screens.length) return null;
+  return (
+    <div className="field">
+      <span>Screen tokens <em>each screen gets its own token when it connects</em></span>
+      <div className="token-list">
+        {screens.map((p) => (
+          <div className="token-row" key={p.host}>
+            <span className="mono">{p.label || p.host}</span>
+            <span className={p.pairing === "revoked" ? "bad" : "muted"}>{PAIRING[p.pairing ?? "shared"]}</span>
+            {p.pairing === "revoked" ? (
+              <button type="button" className="btn sm" disabled={!!busy} onClick={() => run(p.host, allowPlayer)}>Allow pairing</button>
+            ) : (
+              <ConfirmButton className="btn sm" label="Revoke" confirm="Click again to revoke" disabled={!!busy} onConfirm={() => run(p.host, revokePlayer)} />
+            )}
+          </div>
+        ))}
+      </div>
+      <p className="hint">A revoked screen stops getting content until you allow it to pair again. A screen that lost its token, after a reinstall for example, needs Revoke and then Allow pairing.</p>
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub: HubState; refresh: () => Promise<void>; onClose: () => void; onSignOut: () => void }) {
   const [theme, setTheme] = useState<Theme>((saved("kestrel-theme") as Theme) || "system");
   return (
     <Modal title="Settings" onClose={onClose}>
@@ -354,6 +391,7 @@ function Settings({ url, hub, onClose, onSignOut }: { url: string; hub: HubState
           <p className="notice">This hub uses plain HTTP. To move it to HTTPS, set it up again in a new data folder.</p>
         ) : null}
         <PlayerToken />
+        <ScreenTokens hub={hub} refresh={refresh} />
         <p className="hint">Kestrel {version}</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
@@ -430,7 +468,7 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
         </button>
         </div>
       </header>
-      {settings && <Settings url={url} hub={hub} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
+      {settings && <Settings url={url} hub={hub} refresh={refresh} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
     <div className="app">
 
       <AlertBanner hub={hub} refresh={refresh} say={say} />

@@ -6,7 +6,7 @@ import type { HubState, Item, Player, Settings } from "./hub";
 const now = () => Date.now() / 1000;
 const S = (o: Partial<Settings> = {}): Settings => ({ fit: "fit", rotate: 0, loop: true, interval: 10, resolution: "1920x1080", zoom: 100, ...o });
 const rid = (c: string) => `${c.replace("/", "_")}-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
-const P = (p: Partial<Player> & { host: string }): Player => ({ online: true, synced: true, settings: S(), schedule: [], history: [], player: "Windows 1.1.0", ...p });
+const P = (p: Partial<Player> & { host: string }): Player => ({ online: true, synced: true, settings: S(), schedule: [], history: [], player: "Windows 1.1.0", pairing: "own", ...p });
 const R = (c: string) => `${c.replace("/", "_")}-4f1c09ab22de`;
 
 const hub: HubState = {

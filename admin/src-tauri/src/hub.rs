@@ -407,8 +407,18 @@ pub struct Hub {
     tls: bool,
     sessions: Mutex<HashMap<String, f64>>, // browser admin sign-ins: token -> expiry
     preview_keys: Mutex<HashMap<String, f64>>, // read-only library previews: key -> expiry
+    // player-tokens.json: each screen's own token, issued at pairing. host -> { sha256 | pending, issued,
+    // paired, revoked }. The shared token still works for a screen until it has its own.
+    tokens: Mutex<Value>,
     cache: Mutex<(Option<Value>, f64)>,    // state.json in memory, and when it was last written
     assets: HashMap<String, Vec<u8>>,       // the admin app's web files, for the browser admin
+}
+
+/// Who a player token speaks for: one screen's own token, the shared token, or nobody.
+enum PlayerAuth {
+    Own(String),
+    Shared,
+    None,
 }
 
 /// A response with headers beyond the usual ones (cookies, redirects, caching).
@@ -465,7 +475,14 @@ impl Hub {
         };
         fs::create_dir_all(data.join("content")).map_err(|e| e.to_string())?;
         fs::create_dir_all(data.join("releases")).map_err(|e| e.to_string())?;
-        Ok(Hub { data, password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
+        let tokens_path = data.join("player-tokens.json");
+        let tokens = match fs::read(&tokens_path) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+                .ok_or_else(|| format!("Can't read {}. The original is preserved. Restore a valid copy, or remove it and pair every screen again.", tokens_path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(e) => return Err(format!("Can't read {}: {e}", tokens_path.display())),
+        };
+        Ok(Hub { data, tokens: Mutex::new(tokens), password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
     }
 
     fn config(&self) -> Value {
@@ -537,6 +554,91 @@ impl Hub {
                 false
             }
         }
+    }
+
+    // ---------- per-screen tokens ----------
+
+    fn save_tokens(&self, tokens: &Value) -> Res<()> {
+        atomic_json(&self.data.join("player-tokens.json"), tokens)
+    }
+
+    /// Who a player token speaks for. A screen's own token is confirmed the first time it's used, and from
+    /// then on that screen no longer accepts the shared token.
+    fn player_auth(&self, token: &str) -> PlayerAuth {
+        if token.is_empty() { return PlayerAuth::None }
+        let hash = sha256(token.as_bytes());
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut found = None;
+        for (host, t) in tokens.as_object().into_iter().flatten() {
+            if t["sha256"].as_str().is_some_and(|h| same(h, &hash)) { found = Some((host.clone(), false)) }
+            if t["pending"].as_str().is_some_and(|h| same(h, &hash)) { found = Some((host.clone(), true)) }
+        }
+        if let Some((host, pending)) = found {
+            if pending {
+                let mut next = tokens.clone();
+                let t = &mut next[&host];
+                t["sha256"] = json!(hash);
+                t["paired"] = json!(now());
+                t.as_object_mut().map(|o| o.remove("pending"));
+                if let Err(e) = self.save_tokens(&next) {
+                    log(&self.data, &format!("couldn't save the pairing for {host}: {e}"));
+                    return PlayerAuth::None;
+                }
+                *tokens = next;
+                log(&self.data, &format!("{host} paired with its own token"));
+            }
+            return PlayerAuth::Own(host);
+        }
+        if same(&hash, &self.token_hash.lock().unwrap_or_else(PoisonError::into_inner)) { PlayerAuth::Shared } else { PlayerAuth::None }
+    }
+
+    /// Whether a token may act as this screen: its own token, or the shared one while it has no own token
+    /// and hasn't been revoked.
+    fn may_act_as(&self, auth: &PlayerAuth, host: &str) -> bool {
+        match auth {
+            PlayerAuth::Own(own) => own == host,
+            PlayerAuth::Shared => {
+                let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+                let t = &tokens[host];
+                t["revoked"].as_bool() != Some(true) && !t["sha256"].is_string()
+            }
+            PlayerAuth::None => false,
+        }
+    }
+
+    /// Pairing: a screen that checks in with the shared token and asks for its own gets one. It counts once
+    /// the screen uses it, so a lost reply only means a new one next time.
+    fn issue_player_token(&self, host: &str) -> Res<String> {
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = random_hex(32);
+        let mut next = tokens.clone();
+        next[host] = json!({ "pending": sha256(token.as_bytes()), "issued": now() });
+        self.save_tokens(&next)?;
+        *tokens = next;
+        Ok(token)
+    }
+
+    /// Settings: revoke a screen (its own token stops working and the shared token can't pair it again), or
+    /// allow it to pair again. Forgetting a screen removes its entry too.
+    fn set_player_token(&self, op: &str, host: &str) -> Res<Value> {
+        if !valid_host(host) { return Err(format!("unknown player {host:?}")) }
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = tokens.clone();
+        match op {
+            "revoke" => next[host] = json!({ "revoked": true, "revoked_at": now() }),
+            "allow" | "forget" => { next.as_object_mut().map(|o| o.remove(host)); }
+            _ => return Err("not found".into()),
+        }
+        self.save_tokens(&next)?;
+        *tokens = next;
+        log(&self.data, &format!("player token {op} {host}"));
+        Ok(json!({ "ok": true }))
+    }
+
+    fn pairing(&self, host: &str) -> &'static str {
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let t = &tokens[host];
+        if t["revoked"].as_bool() == Some(true) { "revoked" } else if t["sha256"].is_string() { "own" } else if t["pending"].is_string() { "pairing" } else { "shared" }
     }
 
     /// Too many wrong passwords or tokens from one address in the last few minutes.
@@ -1001,6 +1103,7 @@ impl Hub {
 
     fn act(&self, state: &mut Value, action: &str, host: &str, b: &Value, names: &[String], releases: &HashMap<String, String>) -> Res<()> {
         if action == "forget" {
+            let _ = self.set_player_token("forget", host);
             state["players"].as_object_mut().unwrap().remove(host);
             let _ = fs::remove_file(self.data.join("shots").join(format!("{host}.jpg")));
             return Ok(());
@@ -1064,6 +1167,7 @@ impl Hub {
                 let have: Vec<String> = p["have"].as_array().into_iter().flatten().map(s).collect();
                 let slots = p["schedule"].as_array().cloned().unwrap_or_default();
                 v["host"] = json!(h);
+                v["pairing"] = json!(self.pairing(h));
                 v["settings"] = merged(&p["settings"]);
                 v["schedule"] = json!(slots);
                 v["online"] = json!(t - p["seen"].as_f64().unwrap_or(0.0) < ONLINE_SECS);
@@ -1116,6 +1220,9 @@ impl Hub {
     }
 
     fn admin_post(&self, path: &str, b: &Value) -> Res<Value> {
+        if let Some(op) = path.strip_prefix("/api/player-token/") {
+            return self.set_player_token(op, &s(&b["host"]));
+        }
         if path == "/api/content/put" {
             // Writing an upload can take a while; screens keep checking in meanwhile.
             let _c = self.content_lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1289,7 +1396,8 @@ impl Hub {
             // Browser admin: a session cookie, plus a custom header on changes, which other sites can't send.
             || (cookie(req, "kestrel_session").is_some_and(|t| self.session_ok(&t))
                 && (*req.method() == tiny_http::Method::Get || header("X-Kestrel") == "1"));
-        let player = !token.is_empty() && same(&sha256(token.as_bytes()), &self.token_hash.lock().unwrap_or_else(|e| e.into_inner()));
+        let auth = self.player_auth(&token);
+        let player = !matches!(auth, PlayerAuth::None);
         if basic && !admin_pw {
             self.failed(&ip);
         }
@@ -1377,14 +1485,24 @@ impl Hub {
                 if valid_release(rid) && f.is_file() { (200, STREAM_FILE, json!({"path":f,"ctype":"application/zip"}).to_string().into_bytes()) } else { not_found("no such release") }
             }
             ("POST", "/api/checkin") => {
-                if !player {
+                let b = match parsed() { Ok(b) => b, Err(e) => return json_reply(Err(e)) };
+                let host = s(&b["host"]);
+                if !player || (valid_host(&host) && !self.may_act_as(&auth, &host)) {
                     return forbidden;
                 }
                 let ip = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
-                json_reply(parsed().and_then(|b| self.checkin(&b, ip)))
+                let mut reply = self.checkin(&b, ip);
+                // A screen that can keep a token of its own asks for one while it still uses the shared token.
+                if let (Ok(r), PlayerAuth::Shared, Some(true)) = (&mut reply, &auth, b["pair"].as_bool()) {
+                    match self.issue_player_token(&host) {
+                        Ok(t) => r["player_token"] = json!(t),
+                        Err(e) => log(&self.data, &format!("couldn't issue a token for {host}: {e}")),
+                    }
+                }
+                json_reply(reply)
             }
             ("POST", "/api/shot") => {
-                if !player {
+                if !player || !self.may_act_as(&auth, &q("host")) {
                     return forbidden;
                 }
                 json_reply(self.save_shot(&q("host"), &body).map(|_| json!({ "ok": true })))
@@ -1393,8 +1511,8 @@ impl Hub {
                 if !admin {
                     return unauthorized;
                 }
-                const ACTIONS: [&str; 13] = [
-                    "/api/alert", "/api/alert/clear", "/api/webcode",
+                const ACTIONS: [&str; 15] = [
+                    "/api/alert", "/api/alert/clear", "/api/webcode", "/api/player-token/revoke", "/api/player-token/allow",
                     "/api/push", "/api/rollback", "/api/reload", "/api/forget", "/api/add", "/api/edit", "/api/screenshot",
                     "/api/content/put", "/api/content/delete", "/api/content/remove-file",
                 ];

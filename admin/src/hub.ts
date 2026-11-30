@@ -25,6 +25,9 @@ export type Player = {
   override?: boolean;
   player?: string;
   web_code?: string;
+  /** own: the screen uses the token the hub issued to it. shared: it still uses the shared token.
+   *  pairing: a token was issued and the screen hasn't used it yet. revoked: refused until allowed again. */
+  pairing?: "own" | "shared" | "pairing" | "revoked";
 };
 export type Level = "info" | "warning" | "emergency";
 export type Alert = { id: string; title: string; text: string; level: Level; group: string; at: number };
@@ -97,6 +100,10 @@ export const editScreen = (host: string, fields: { label?: string; location?: st
 export const playerToken = () => call<{ token: string | null }>("api", { path: "/api/token" }).then((r) => r.token);
 /** Replaces the player token. Every screen needs the new one. */
 export const replaceToken = () => post<{ token: string }>("/api/token", {}).then((r) => r.token);
+/** Revoke a screen: its own token stops working and the shared token can't pair it again. */
+export const revokePlayer = (host: string) => post("/api/player-token/revoke", { host });
+/** Let a revoked screen pair again with the shared token. */
+export const allowPlayer = (host: string) => post("/api/player-token/allow", { host });
 export const requestScreenshot = (host: string) => post("/api/screenshot", { host });
 /** Sets up or updates the hub on this PC. ca is the CA file the admin app can trust; fingerprint is what screens enter. */
 export type SetupResult = { url: string; ca: string; fingerprint: string };

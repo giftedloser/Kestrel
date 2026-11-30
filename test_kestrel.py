@@ -146,6 +146,47 @@ try:
     assert call("/api/push", {"host": "nobody", "content": "sunrise-cafe/main"})[0] == 400
     assert call("/api/forget", {"host": "*"})[0] == 400, "no forget-all"
 
+    # K5: each screen gets its own token at pairing; the shared token keeps working until it does
+    pairs = lambda host, token, **extra: call("/api/checkin", {"host": host, **extra}, password=None, token=token)
+    pairing = lambda host: {p["host"]: p for p in call("/api/state")[1]["players"]}[host]["pairing"]
+    status, reply = pairs("old-player", "tok")
+    assert status == 200 and "player_token" not in reply, "a 1.1.3 player that doesn't ask keeps the shared token"
+    assert pairs("old-player", "tok")[0] == 200 and pairing("old-player") == "shared"
+    status, reply = pairs("lobby-tv", "tok", pair=True)
+    first = reply["player_token"]
+    assert status == 200 and len(first) == 64 and pairing("lobby-tv") == "pairing"
+    status, reply = pairs("lobby-tv", "tok", pair=True)
+    own = reply["player_token"]
+    assert own != first, "a lost reply just means a new token at the next check-in"
+    assert pairs("lobby-tv", first)[0] == 403, "only the latest issued token pairs"
+    status, reply = pairs("lobby-tv", own, pair=False)
+    assert status == 200 and "player_token" not in reply and pairing("lobby-tv") == "own", "first use confirms the pairing"
+    assert pairs("lobby-tv", "tok", pair=True)[0] == 403, "a paired screen no longer accepts the shared token"
+    assert pairs("old-player", own)[0] == 403, "a screen's token speaks only for that screen"
+    assert pairs("old-player", "tok")[0] == 200, "the shared token still works for screens that haven't paired"
+    shot = lambda host, token: urllib.request.urlopen(urllib.request.Request(f"{base}/api/shot?host={host}", bytes([0xFF, 0xD8]) + b"x", {"X-Kestrel-Token": token, "Content-Type": "image/jpeg"})).status
+    assert shot("lobby-tv", own) == 200
+    for host, token in [("old-player", own), ("lobby-tv", "tok")]:
+        try:
+            shot(host, token)
+            raise AssertionError("screenshot accepted for the wrong screen")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+    tokens = json.loads((DATA / "player-tokens.json").read_text())
+    assert own not in json.dumps(tokens) and "sha256" in tokens["lobby-tv"], "the hub keeps only token hashes"
+    # Revoke in Settings: the screen's own token stops, and the shared token can't pair it again
+    assert call("/api/player-token/revoke", {"host": "lobby-tv"}, password=None)[0] == 401, "admins only"
+    assert call("/api/player-token/revoke", {"host": "lobby-tv"})[0] == 200 and pairing("lobby-tv") == "revoked"
+    assert pairs("lobby-tv", own)[0] == 403 and pairs("lobby-tv", "tok", pair=True)[0] == 403
+    assert pairs("old-player", "tok")[0] == 200, "revoking one screen leaves the others alone"
+    assert call("/api/player-token/revoke", {"host": "old-player"})[0] == 200 and pairs("old-player", "tok")[0] == 403, "an unpaired screen can be revoked too"
+    assert call("/api/player-token/allow", {"host": "lobby-tv"})[0] == 200 and pairing("lobby-tv") == "shared"
+    status, reply = pairs("lobby-tv", "tok", pair=True)
+    assert status == 200 and pairs("lobby-tv", reply["player_token"])[0] == 200, "allowed again, it pairs again"
+    assert call("/api/forget", {"host": "lobby-tv"})[0] == 200 and "lobby-tv" not in json.loads((DATA / "player-tokens.json").read_text())
+    assert call("/api/forget", {"host": "old-player"})[0] == 200 and pairs("old-player", "tok")[0] == 200, "a forgotten screen starts over"
+    assert call("/api/forget", {"host": "old-player"})[0] == 200
+
     # add, edit, and display settings
     assert call("/api/add", {"host": "cafe-1", "label": "Sunrise Cafe host stand", "location": "Sunrise Cafe entrance", "group": "Sunrise Cafe"})[0] == 200
     assert call("/api/add", {"host": "cafe-1"})[0] == 400, "no duplicates"

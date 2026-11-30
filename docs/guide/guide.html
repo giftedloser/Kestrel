@@ -53,7 +53,7 @@
     <li>Install Kestrel Admin with <code>Kestrel-Admin-1.1.2-x64-setup.exe</code>.</li>
     <li>Open it and choose <b>Set up this PC as the hub</b> under the sign-in box.</li>
     <li>Pick a new, empty data folder on the server's own disk, like <code>D:\Kestrel</code>. Don't use a network share. Setup limits the folder to administrators and the hub.</li>
-    <li>Choose an admin password. The player token is generated for you, and screens use it to connect.</li>
+    <li>Choose an admin password. The player token is generated for you, and screens use it to connect. Each screen then gets a token of its own, which you can revoke in Settings.</li>
     <li>Leave the port at 8443 unless something else uses it, then choose <b>Set up hub</b> and approve the Windows permission prompt.</li>
   </ol>
   <figure><img class="shot" src="images/hub-setup.png" style="width:2.9in" alt=""><figcaption>Setting up the hub. It asks for Windows permission once.</figcaption></figure>
@@ -307,7 +307,7 @@
   <table>
     <tr><th style="width:1.7in">Problem</th><th>What to do</th></tr>
     <tr><td>Can't sign in</td><td>Check the hub address and port. On the hub machine, confirm the Kestrel Hub task is running in Task Scheduler. Errors are logged in <code>hub.log</code> in the data folder, which only administrators can open.</td></tr>
-    <tr><td>Token rejected</td><td>Open the options panel, go to Hub, and re-enter the player token from hub setup.</td></tr>
+    <tr><td>Token rejected</td><td>Each screen gets its own token the first time it connects, and from then on the shared player token no longer works for it. If the screen was revoked, or reinstalled and lost its token, choose <b>Revoke</b> and then <b>Allow pairing</b> for it in Settings, then re-enter the player token on the screen.</td></tr>
     <tr><td>Stuck on Updating</td><td>It's still downloading. Large videos take longer. If it stays that way, check the screen's network.</td></tr>
     <tr><td>Edges cut off</td><td>The TV is overscanning. Lower the screen's Zoom, or turn off overscan in the TV's picture settings.</td></tr>
     <tr><td>Sideways or upside down</td><td>Set the screen's Orientation.</td></tr>

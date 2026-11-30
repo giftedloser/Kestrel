@@ -533,3 +533,9 @@ nav.tabs button[aria-current="page"]::after { background: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Settings: one row per screen token */
+.token-list { display: grid; border-top: 1px solid var(--line); }
+.token-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-3); padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.token-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token-row .bad { color: var(--bad-text); }
