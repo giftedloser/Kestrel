@@ -418,7 +418,7 @@ try:
     assert json.load(raw(f"/p/{code}/m"))["alert"]["title"] == "Web alert", "alerts reach a browser while its options are open"
     assert call("/api/alert/clear", {})[0] == 200
     assert json.load(raw(f"/p/{code}/m"))["alert"] is None, "browser poll clears alerts too"
-    # The web player asks the hub to check the options PIN, with the password lockout
+    # The web player asks the hub to check the options PIN, with a lockout of its own
     assert '"pin":true' in raw(f"/p/{code}").read().decode()
     unlock = lambda pin, c=code: status_of(lambda: raw(f"/p/{c}/unlock", json.dumps({"pin": pin}).encode(), {"Content-Type": "application/json"}))
     assert unlock("2468") == 200 and unlock("1111") == 403 and unlock("2468", "NOTACODE") == 404
@@ -427,6 +427,13 @@ try:
     assert json.load(raw(f"/p/{code}/m"))["sig"] != pin_sig, "removing the PIN reloads web players"
     assert call("/api/checkin", {"host": "grill-menu-1"}, password=None, token="tok")[1]["options_pin"] is None
     assert unlock("anything") == 200, "no PIN, no lock"
+    # Wrong PINs have a lockout of their own: guessing at a screen never locks admins out of the same address
+    assert call("/api/options-pin", {"pin": "2468"})[0] == 200
+    for _ in range(10):
+        assert unlock("1111") in (403, 429)
+    assert unlock("2468") == 429, "ten wrong PINs stop PIN checks from this address"
+    assert call("/api/state")[0] == 200, "the admin password still works from the same address"
+    assert call("/api/options-pin", {"pin": ""})[0] == 200
     new = call("/api/webcode", {"host": "grill-menu-1", "reset": True})[1]["code"]
     assert new != code and status_of(lambda: raw(f"/p/{code}")) == 404
 

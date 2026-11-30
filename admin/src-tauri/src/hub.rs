@@ -136,6 +136,19 @@ const MAX_UPLOAD: usize = 500 * 1024 * 1024; // base64 in JSON, so about 370MB o
 const MAX_SHOT: usize = 2 * 1024 * 1024;
 const MAX_FAILURES: u32 = 10; // wrong passwords or tokens from one address before it waits
 const LOCKOUT_SECS: f64 = 300.0;
+
+/// An address with MAX_FAILURES failures in the last LOCKOUT_SECS.
+fn over_limit(failures: &Mutex<HashMap<String, (u32, f64)>>, ip: &str) -> bool {
+    let mut f = failures.lock().unwrap_or_else(PoisonError::into_inner);
+    let t = now();
+    f.retain(|_, (_, first)| t - *first < LOCKOUT_SECS);
+    f.get(ip).is_some_and(|(n, _)| *n >= MAX_FAILURES)
+}
+
+fn count_failure(failures: &Mutex<HashMap<String, (u32, f64)>>, ip: &str) {
+    failures.lock().unwrap_or_else(PoisonError::into_inner).entry(ip.to_string()).or_insert((0, now())).0 += 1;
+    std::thread::sleep(std::time::Duration::from_millis(700)); // slow down guessing
+}
 const MAX_CONNECTIONS: usize = 256; // requests served at once; more get a busy reply. Downloads stream, so each one is cheap.
 const STREAM_FILE: &str = "x-kestrel/file"; // route() reply type meaning "stream the file at this path"
 const STREAM_ZIP: &str = "x-kestrel/zip";
@@ -427,6 +440,7 @@ pub struct Hub {
     lock: Mutex<()>, // ponytail: one lock around state.json, fine for dozens of screens
     content_lock: Mutex<()>, // content folder writes, so a big upload doesn't hold up check-ins
     failures: Mutex<HashMap<String, (u32, f64)>>, // failed sign-ins per address: count, first failure
+    pin_failures: Mutex<HashMap<String, (u32, f64)>>, // wrong web player PINs per address, kept apart so they never lock out admins
     tls: bool,
     sessions: Mutex<HashMap<String, f64>>, // browser admin sign-ins: token -> expiry
     preview_keys: Mutex<HashMap<String, f64>>, // read-only library previews: key -> expiry
@@ -505,7 +519,7 @@ impl Hub {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
             Err(e) => return Err(format!("Can't read {}: {e}", tokens_path.display())),
         };
-        Ok(Hub { data, tokens: Mutex::new(tokens), password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
+        Ok(Hub { data, tokens: Mutex::new(tokens), password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), pin_failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
     }
 
     fn config(&self) -> Value {
@@ -664,17 +678,23 @@ impl Hub {
         if t["revoked"].as_bool() == Some(true) { "revoked" } else if t["sha256"].is_string() { "own" } else if t["pending"].is_string() { "pairing" } else { "shared" }
     }
 
-    /// Too many wrong passwords or tokens from one address in the last few minutes.
+    /// Too many wrong passwords from one address in the last few minutes.
     fn locked_out(&self, ip: &str) -> bool {
-        let mut f = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        let t = now();
-        f.retain(|_, (_, first)| t - *first < LOCKOUT_SECS);
-        f.get(ip).is_some_and(|(n, _)| *n >= MAX_FAILURES)
+        over_limit(&self.failures, ip)
     }
 
     fn failed(&self, ip: &str) {
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).entry(ip.to_string()).or_insert((0, now())).0 += 1;
-        std::thread::sleep(std::time::Duration::from_millis(700)); // slow down guessing
+        count_failure(&self.failures, ip);
+    }
+
+    /// Too many wrong web player PINs from one address. A separate count from passwords, so wrong PINs on a
+    /// screen never lock admins out of signing in from the same address.
+    fn pin_locked_out(&self, ip: &str) -> bool {
+        over_limit(&self.pin_failures, ip)
+    }
+
+    fn pin_failed(&self, ip: &str) {
+        count_failure(&self.pin_failures, ip);
     }
 
     fn cookie_flags(&self) -> &'static str {
@@ -885,13 +905,13 @@ impl Hub {
             let mut buf = Vec::new();
             let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut buf);
             let pin = s(&serde_json::from_slice::<Value>(&buf).unwrap_or(json!({}))["pin"]);
-            if self.locked_out(&ip) {
+            if self.pin_locked_out(&ip) {
                 return Some(Reply { status: 429, ctype: "application/json", body: br#"{"error":"Too many wrong PINs. Wait 5 minutes and try again."}"#.to_vec(), headers: vec![] });
             }
             if !self.options_pin().is_object() || self.options_pin_ok(&pin) {
                 return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Cache-Control", "no-store".into())] });
             }
-            self.failed(&ip);
+            self.pin_failed(&ip);
             return Some(Reply { status: 403, ctype: "application/json", body: br#"{"error":"Wrong PIN."}"#.to_vec(), headers: vec![] });
         }
         if !(get && path.starts_with("/p/")) {
