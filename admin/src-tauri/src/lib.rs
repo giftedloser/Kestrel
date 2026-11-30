@@ -234,24 +234,63 @@ fn tls_into_data(data: &std::path::Path, from: &str, name: &str) -> Result<Strin
     Ok(to.display().to_string())
 }
 
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
+/// A command with no console window.
+fn quiet(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command
+}
+
+/// The SID of the account running setup, and the SID of a folder's owner.
+fn user_and_owner(folder: &std::path::Path) -> Result<(String, String), String> {
+    let script = format!(
+        "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; [IO.Directory]::GetAccessControl({}).GetOwner([Security.Principal.SecurityIdentifier]).Value",
+        ps_literal(&folder.to_string_lossy())
+    );
+    let out = quiet("powershell").args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded_command(&script)]).output()
+        .map_err(|e| format!("Can't check who owns {}: {e}", folder.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim).filter(|l| l.starts_with("S-1-"));
+    match (out.status.success(), lines.next(), lines.next()) {
+        (true, Some(user), Some(owner)) => Ok((user.to_string(), owner.to_string())),
+        _ => Err(format!("Can't check who owns {}.", folder.display())),
+    }
+}
+
+/// A data folder must belong to the account running setup or to Administrators. A folder another account
+/// made could be opened up again by its owner, who can always change its permissions.
+fn owner_allowed(owner: &str, user: &str) -> bool {
+    owner.eq_ignore_ascii_case(user) || owner.eq_ignore_ascii_case(ADMINISTRATORS_SID)
+}
+
 /// Before setup writes the password hash, the player token and the certificate keys into a new data
 /// folder, it limits the folder to this account, Administrators and LocalService. Otherwise they would
 /// inherit the drive's permissions, often readable by every signed-in user, until the elevated step locks
-/// the folder, or for good if that step is declined. The elevated step then removes this account.
+/// the folder, or for good if that step is declined. A folder owned by any other account is refused.
+/// The owner becomes Administrators here when setup runs elevated; otherwise Windows only allows this
+/// account as owner (error 1307), and the elevated step makes Administrators the owner and removes this
+/// account.
 fn lock_new_folder(data: &std::path::Path) -> Result<(), String> {
     if !cfg!(windows) { return Ok(()) }
-    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-        (Ok(domain), Ok(name)) if !domain.is_empty() => format!("{domain}\\{name}"),
-        (_, Ok(name)) => name,
-        _ => return Err("Can't tell which account is running setup.".into()),
-    };
-    let mut icacls = std::process::Command::new("icacls");
-    icacls.arg(data).args(["/inheritance:r", "/grant:r"]).arg(format!("{user}:(OI)(CI)F")).args(["*S-1-5-32-544:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", "/Q"]);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut icacls, 0x0800_0000); // no console window
-    let out = icacls.output().map_err(|e| format!("Can't limit access to {}: {e}", data.display()))?;
+    let (user, owner) = user_and_owner(data)?;
+    if !owner_allowed(&owner, &user) {
+        return Err(format!("{} belongs to another account ({owner}). Choose a new folder, or one this account or Administrators own.", data.display()));
+    }
+    let out = quiet("icacls").arg(data).args(["/inheritance:r", "/grant:r"]).arg(format!("*{user}:(OI)(CI)F"))
+        .args([&format!("*{ADMINISTRATORS_SID}:(OI)(CI)F"), "*S-1-5-19:(OI)(CI)M", "/Q"]).output()
+        .map_err(|e| format!("Can't limit access to {}: {e}", data.display()))?;
     if !out.status.success() {
         return Err(format!("Can't limit access to {}: {}", data.display(), String::from_utf8_lossy(&out.stdout).trim()));
+    }
+    let _ = quiet("icacls").arg(data).args(["/setowner", &format!("*{ADMINISTRATORS_SID}"), "/Q"]).output();
+    // Read back: whatever happened above, the owner is this account or Administrators.
+    let (_, owner) = user_and_owner(data)?;
+    if !owner_allowed(&owner, &user) {
+        return Err(format!("{} changed owner while setup was locking it. Choose a new folder.", data.display()));
     }
     Ok(())
 }
@@ -584,7 +623,7 @@ mod setup_tests {
         assert!(install_dir().ends_with("Kestrel") && install_dir().starts_with(std::env::var("ProgramFiles").unwrap()));
         assert!(script.contains("'S-1-5-19'") && script.contains("-LogonType ServiceAccount") && script.contains("-RunLevel Limited"));
         assert!(!script.contains("SYSTEM") && !script.contains("Highest") && !script.contains("-File"));
-        assert!(script.contains("SetAccessRuleProtection($true, $false)"));
+        assert!(script.contains("SetAccessRuleProtection($true, $false)") && script.contains("$acl.SetOwner($admins)"));
         // K3: the hub is reachable only from the local subnet, on domain and private networks.
         assert!(script.contains("-LocalPort 8443 -Profile Domain,Private -RemoteAddress LocalSubnet"));
     }
@@ -619,6 +658,24 @@ mod setup_tests {
         let names: Vec<String> = chain[0].subject_alt_names().unwrap().iter().filter_map(|n| n.dnsname().map(str::to_string)).collect();
         assert!(names.contains(&"localhost".to_string()) && names.contains(&std::env::var("COMPUTERNAME").unwrap().to_lowercase()));
         std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn data_folder_must_belong_to_this_account_or_administrators() {
+        let user = "S-1-5-21-1-2-3-1001";
+        assert!(owner_allowed(user, user) && owner_allowed("s-1-5-21-1-2-3-1001", user));
+        assert!(owner_allowed(ADMINISTRATORS_SID, user));
+        for other in ["S-1-5-21-1-2-3-1002", "S-1-5-18", "S-1-1-0", "S-1-5-32-545", ""] { assert!(!owner_allowed(other, user), "{other}"); }
+        // A folder another account owns is reported as such (C:\Windows belongs to TrustedInstaller).
+        let (me, owner) = user_and_owner(std::path::Path::new(r"C:\Windows")).unwrap();
+        assert!(me.starts_with("S-1-5-") && !owner_allowed(&owner, &me), "{owner}");
+        // A folder setup makes ends up owned by this account (unelevated) or Administrators (elevated).
+        let data = temp_folder("owner");
+        std::fs::create_dir_all(&data).unwrap();
+        lock_new_folder(&data).unwrap();
+        let (me, owner) = user_and_owner(&data).unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
+        assert!(owner_allowed(&owner, &me), "{owner}");
     }
 
     #[test]
