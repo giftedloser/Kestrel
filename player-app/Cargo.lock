@@ -1796,7 +1796,7 @@ dependencies = [
 name = "kestrel-player"
 version = "1.2.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "jni",
  "reqwest 0.12.28",
