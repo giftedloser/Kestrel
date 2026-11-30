@@ -11,6 +11,8 @@ const R = (c: string) => `${c.replace("/", "_")}-4f1c09ab22de`;
 
 const hub: HubState = {
   now: now(),
+  https: true,
+  fingerprint: "7A3F9C0E52B1D84466A0C2F19E7B3D5508C4A1E6F2B9D0377C5E8A41B6F02D93",
   content: ["staff-board", "blue-spruce/specials", "lobby/welcome", "sunrise-cafe/breakfast", "sunrise-cafe/dinner", "harbor-grill/drinks", "harbor-grill/lunch"],
   players: [
     P({ host: "staff-room", label: "Staff room", group: "Back of house", location: "Kitchen break room", seen: now() - 4, ip: "10.20.4.31", uptime: 86400 * 3, content: "staff-board", release: R("staff-board"), version: R("staff-board"), showing_content: "staff-board", shot_at: now() - 50 }),
@@ -65,7 +67,7 @@ export async function demo<T>(cmd: string, args: Record<string, unknown>): Promi
     if (args.password !== "demo") throw "Wrong password. The demo password is demo.";
     return structuredClone(hub) as T;
   }
-  if (cmd === "setup_hub") return "http://signage-hub:8443" as T;
+  if (cmd === "setup_hub") return { url: "https://signage-hub:8443", ca: "", fingerprint: hub.fingerprint } as T;
   if (cmd === "api_bytes") {
     if (path.startsWith("/api/shot")) return (await (await fetch(staffBoard)).arrayBuffer()) as T;
     const q = new URLSearchParams(path.split("?")[1]);

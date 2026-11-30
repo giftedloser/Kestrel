@@ -28,7 +28,8 @@ export type Player = {
 };
 export type Level = "info" | "warning" | "emergency";
 export type Alert = { id: string; title: string; text: string; level: Level; group: string; at: number };
-export type HubState = { players: Player[]; content: string[]; now: number; alert?: Alert | null };
+/** https is false for a hub on plain HTTP. fingerprint identifies the CA the hub made for its own certificate. */
+export type HubState = { players: Player[]; content: string[]; now: number; alert?: Alert | null; https?: boolean; fingerprint?: string | null };
 /** A built-in message slide, stored in a playlist as a small .slide JSON file. */
 export type Slide = { title: string; text: string; background: string; color: string; align: "center" | "left"; clock: boolean; logo?: string; backgroundImage?: string };
 /** playlist.json: play order and per-item seconds. Items it doesn't list play after, in filename order. */
@@ -97,8 +98,12 @@ export const playerToken = () => call<{ token: string | null }>("api", { path: "
 /** Replaces the player token. Every screen needs the new one. */
 export const replaceToken = () => post<{ token: string }>("/api/token", {}).then((r) => r.token);
 export const requestScreenshot = (host: string) => post("/api/screenshot", { host });
-export const setupHub = (data: string, password: string, token: string, port: number, cert: string, key: string, update = false) =>
-  call<string>("setup_hub", { data, password, token, port, cert, key, update });
+/** Sets up or updates the hub on this PC. ca is the CA file the admin app can trust; fingerprint is what screens enter. */
+export type SetupResult = { url: string; ca: string; fingerprint: string };
+export const setupHub = (data: string, password: string, token: string, port: number, cert: string, key: string, update = false, http = false) =>
+  call<SetupResult>("setup_hub", { data, password, token, port, cert, key, update, http });
+/** A fingerprint in groups of four, easier to read aloud and type on a remote. */
+export const groupFingerprint = (f: string) => f.replace(/(.{4})(?=.)/g, "$1 ");
 /** The port of a hub already set up in this data folder, or null. Desktop app only. */
 export const existingHub = (data: string) => (inTauri ? invoke<number | null>("existing_hub", { data }) : Promise.resolve(null));
 

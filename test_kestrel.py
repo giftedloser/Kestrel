@@ -103,6 +103,8 @@ try:
     assert check_in() is False, "first check-in has nothing to show"
     status, state = call("/api/state")
     assert status == 200 and state["players"][0]["host"] == "grill-menu-1" and state["players"][0]["online"]
+    assert state["https"] is False and state["fingerprint"] is None, "a hub with no certificate reports plain HTTP to the admin app"
+    assert call("/kestrel-ca.pem", password=None)[0] == 404, "no CA of its own to hand out"
     assert state["content"] == ["harbor-grill/lunch", "sunrise-cafe/main"]
 
     assert call("/api/push", {"host": "grill-menu-1", "content": "harbor-grill/lunch"})[0] == 200

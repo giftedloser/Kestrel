@@ -10,10 +10,10 @@ Kestrel runs menu and info screens. The full walkthrough is in **Kestrel User Gu
 
 ## Quick start
 
-1. On an always-on Windows PC or server, install Kestrel Admin and choose **Set up this PC as the hub**. Save the hub address and player token it shows you.
-2. Manage from Kestrel Admin on any PC, or from any browser at `http://<hub>:8443/admin/`.
+1. On an always-on Windows PC or server, install Kestrel Admin and choose **Set up this PC as the hub**. Save the hub address, player token, and certificate fingerprint it shows you.
+2. Manage from Kestrel Admin on any PC, or from any browser at `https://<hub>:8443/admin/`.
 3. Set up screens:
-   - **Player box** (Windows, Pi, Fire TV, or Android TV): install the player, press **O** or the remote's **Menu** button, open **Hub**, and enter the hub address and player token.
+   - **Player box** (Windows, Pi, Fire TV, or Android TV): install the player, press **O** or the remote's **Menu** button, open **Hub**, and enter the hub address, player token, and certificate fingerprint.
    - **Any smart TV**: add the screen in the admin app, choose **Get web player link**, and open that link in the TV's browser.
 4. Add content under **Library**, then push it to screens under **Screens**.
 

@@ -13,16 +13,16 @@
     <li>A Raspberry Pi 5 with a microSD card</li>
     <li>64-bit Raspberry Pi OS with desktop</li>
     <li>The <b>Raspberry Pi</b> folder from the release</li>
-    <li>The hub address and player token</li></ul></div>
+    <li>The hub address, player token, and certificate fingerprint</li></ul></div>
   <ol class="steps">
     <li>Flash the card with Raspberry Pi Imager, and set the hostname to the screen's name, like <code>grill-menu-1</code>.</li>
     <li>Boot the Pi, connect it to the network, and copy the <b>Raspberry Pi</b> folder onto it.</li>
     <li>Open a terminal in that folder and run <code>bash setup-pi.sh</code>. The first build takes about 20 minutes.</li>
     <li>Reboot. The screen shows its name and says it needs a hub.</li>
-    <li>Press <kbd>O</kbd>, open <b>Hub</b>, enter the hub address and player token, and choose <b>Save and connect</b>. Then push content from Kestrel Admin.</li>
+    <li>Press <kbd>O</kbd>, open <b>Hub</b>, enter the hub address, player token, and certificate fingerprint, and choose <b>Save and connect</b>. Then push content from Kestrel Admin.</li>
   </ol>
   <img class="shot dark" src="../images/tv-setup.jpg" style="width:3.3in;margin-bottom:12pt" alt="">
-  <div class="call"><p><b>Skip step 5.</b> Run <code>bash setup-pi.sh http://&lt;hub&gt;:8443 &lt;player token&gt;</code> instead, and the Pi connects on its own. The Pi reboots itself at 4am each night.</p></div>
+  <div class="call"><p><b>Skip step 5.</b> Run <code>bash setup-pi.sh https://&lt;hub&gt;:8443 &lt;player token&gt; &lt;fingerprint&gt;</code> instead, and the Pi connects on its own. The Pi reboots itself at 4am each night.</p></div>
   <p class="walk">The full walkthrough is in the Kestrel User Guide, section 3.</p></section>
 </body>
 </html>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { connect, demoParam, existingHub, isWeb, playerToken, replaceToken, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState } from "./hub";
+import { connect, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type SetupResult } from "./hub";
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
@@ -33,13 +33,14 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
   const [port, setPort] = useState("8443");
   const [cert, setCert] = useState("");
   const [key, setKey] = useState("");
+  const [http, setHttp] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<{ url: string; hub: HubState } | null>(null);
+  const [done, setDone] = useState<{ url: string; hub: HubState; fingerprint: string } | null>(null);
   const [copied, setCopied] = useState("");
   const [existing, setExisting] = useState<number | null>(null);
   const [checkedData, setCheckedData] = useState("");
-  const [updated, setUpdated] = useState("");
+  const [updated, setUpdated] = useState<SetupResult | null>(null);
   useEffect(() => {
     let live = true;
     setCheckedData("");
@@ -58,9 +59,10 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
     setBusy(true);
     setError("");
     try {
-      const url = await setupHub(data.trim(), "", "", 0, "", "", true);
-      remember("url", url);
-      setUpdated(url);
+      const result = await setupHub(data.trim(), "", "", 0, "", "", true);
+      remember("url", result.url);
+      if (result.ca) remember("caPath", result.ca);
+      setUpdated(result);
     } catch (err) {
       setError(String(err));
     }
@@ -80,11 +82,12 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
     setBusy(true);
     setError("");
     try {
-      const url = await setupHub(data.trim(), password, token, n, cert.trim(), key.trim());
-      const hub = await connect(url, password, cert.trim());
+      const { url, ca, fingerprint } = await setupHub(data.trim(), password, token, n, http ? "" : cert.trim(), http ? "" : key.trim(), false, http);
+      const caPath = ca || (http ? "" : cert.trim());
+      const hub = await connect(url, password, caPath);
       remember("url", url);
-      remember("caPath", cert.trim());
-      setDone({ url, hub });
+      remember("caPath", caPath);
+      setDone({ url, hub, fingerprint });
     } catch (err) {
       setError(String(err));
       setBusy(false);
@@ -100,8 +103,15 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
           <p className="copy-sm muted">The hub is running this version of Kestrel. Its password, player token, screens, and content are the same as before.</p>
           <div className="field">
             <span>Hub address</span>
-            <div className="copy-row"><code>{updated}</code></div>
+            <div className="copy-row"><code>{updated.url}</code></div>
           </div>
+          {updated.fingerprint && (
+            <div className="field">
+              <span>Certificate fingerprint</span>
+              <div className="copy-row"><code>{groupFingerprint(updated.fingerprint)}</code></div>
+            </div>
+          )}
+          {updated.url.startsWith("http:") && <p className="notice">This hub still uses plain HTTP, as it was set up. Passwords and player tokens cross the network unencrypted.</p>}
           <div className="modal-actions">
             <button className="btn primary" onClick={onClose}>Sign in</button>
           </div>
@@ -113,7 +123,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
     return (
       <Modal title="This PC is the hub" onClose={() => onConnected(done.hub, done.url)}>
         <div className="modal-body">
-          <p className="copy-sm muted">The hub starts with Windows and keeps running when this window is closed. Screens need these two things. Keep the token somewhere safe.</p>
+          <p className="copy-sm muted">The hub starts with Windows and keeps running when this window is closed. Screens need these. Keep the token somewhere safe.</p>
           <div className="field">
             <span>Hub address</span>
             <div className="copy-row"><code>{done.url}</code><button className="btn sm" onClick={() => copy("url", done.url)}>{copied === "url" ? "Copied" : "Copy"}</button></div>
@@ -122,6 +132,13 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
             <span>Player token</span>
             <div className="copy-row"><code>{token}</code><button className="btn sm" onClick={() => copy("token", token)}>{copied === "token" ? "Copied" : "Copy"}</button></div>
           </div>
+          {done.fingerprint && (
+            <div className="field">
+              <span>Certificate fingerprint <em>screens enter this under Hub certificate</em></span>
+              <div className="copy-row"><code>{groupFingerprint(done.fingerprint)}</code><button className="btn sm" onClick={() => copy("fingerprint", done.fingerprint)}>{copied === "fingerprint" ? "Copied" : "Copy"}</button></div>
+            </div>
+          )}
+          {!done.fingerprint && done.url.startsWith("http:") && <p className="notice">This hub uses plain HTTP. Passwords and player tokens cross the network unencrypted.</p>}
           <div className="modal-actions">
             <button className="btn primary" onClick={() => onConnected(done.hub, done.url)}>Open Kestrel</button>
           </div>
@@ -159,17 +176,22 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
           <span>Port</span>
           <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
         </label>
-        <details className="more">
-          <summary>HTTPS certificate <em>optional</em></summary>
+        <details className="more" open={http || !!cert}>
+          <summary>Certificate <em>Kestrel makes one unless you choose your own</em></summary>
           <div className="more-body">
+            <p className="hint">The hub uses HTTPS. Choose a certificate only if your network has its own certificate authority.</p>
             <label className="field">
               <span>Certificate file (.pem)</span>
-              <input value={cert} onChange={(e) => setCert(e.target.value)} placeholder="C:\Kestrel\cert.pem" spellCheck={false} />
+              <input value={cert} onChange={(e) => setCert(e.target.value)} placeholder="C:\Certificates\hub.pem" spellCheck={false} disabled={http} />
             </label>
             <label className="field">
               <span>Key file (.pem)</span>
-              <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="C:\Kestrel\key.pem" spellCheck={false} />
+              <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="C:\Certificates\hub.key" spellCheck={false} disabled={http} />
             </label>
+            <label className="check">
+              <input type="checkbox" checked={http} onChange={(e) => setHttp(e.target.checked)} /> Use plain HTTP instead
+            </label>
+            {http && <p className="notice">Not recommended. On plain HTTP, the admin password and player token cross the network unencrypted, and anyone on the same network, including guest Wi-Fi, can read them or point screens elsewhere.</p>}
           </div>
         </details>
         </>)}
@@ -184,7 +206,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
 }
 
 function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => void }) {
-  const [url, setUrl] = useState(saved("url") || "http://");
+  const [url, setUrl] = useState(saved("url") || "https://");
   const [caPath, setCaPath] = useState(saved("caPath"));
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -199,7 +221,7 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!isWeb && !/^https?:\/\/.+/.test(url.trim())) return setError("Enter the hub address, like http://10.0.0.5:8443.");
+    if (!isWeb && !/^https?:\/\/.+/.test(url.trim())) return setError("Enter the hub address, like https://signage-hub:8443.");
     if (!password) return setError("Enter the admin password.");
     setBusy(true);
     setError("");
@@ -229,7 +251,7 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
         {!isWeb && (
           <label className="field">
             <span>Hub address</span>
-            <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="http://10.0.0.5:8443" autoFocus spellCheck={false} />
+            <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="https://signage-hub:8443" autoFocus spellCheck={false} />
           </label>
         )}
         <label className="field">
@@ -238,12 +260,13 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
         </label>
         {!isWeb && (
           <details className="more" open={!!caPath}>
-            <summary>Self-signed certificate <em>only if your hub uses one</em></summary>
+            <summary>Hub certificate <em>for a hub that made its own</em></summary>
             <div className="more-body">
               <label className="field">
-                <span>Certificate file</span>
-                <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="C:\Kestrel\cert.pem" spellCheck={false} />
+                <span>Fingerprint or CA file</span>
+                <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="Fingerprint, or C:\Program Files\Kestrel\kestrel-ca.pem" spellCheck={false} />
               </label>
+              <p className="hint">The fingerprint is in Settings in any signed-in Kestrel Admin. On the hub PC the CA file is in C:\Program Files\Kestrel.</p>
             </div>
           </details>
         )}
@@ -311,7 +334,7 @@ function PlayerToken() {
   );
 }
 
-function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => void; onSignOut: () => void }) {
+function Settings({ url, hub, onClose, onSignOut }: { url: string; hub: HubState; onClose: () => void; onSignOut: () => void }) {
   const [theme, setTheme] = useState<Theme>((saved("kestrel-theme") as Theme) || "system");
   return (
     <Modal title="Settings" onClose={onClose}>
@@ -321,6 +344,15 @@ function Settings({ url, onClose, onSignOut }: { url: string; onClose: () => voi
           <span>Hub</span>
           <p className="copy-sm">{url}</p>
         </div>
+        {hub.fingerprint ? (
+          <div className="field">
+            <span>Certificate fingerprint <em>screens enter this under Hub certificate</em></span>
+            <div className="copy-row"><code>{groupFingerprint(hub.fingerprint)}</code><button type="button" className="btn sm" onClick={() => navigator.clipboard.writeText(hub.fingerprint ?? "").catch(() => {})}>Copy</button></div>
+            <p className="hint">For a USB stick or a Raspberry Pi, the CA file is at {url}/kestrel-ca.pem, and on the hub PC in C:\Program Files\Kestrel.</p>
+          </div>
+        ) : hub.https === false ? (
+          <p className="notice">This hub uses plain HTTP. To move it to HTTPS, set it up again in a new data folder.</p>
+        ) : null}
         <PlayerToken />
         <p className="hint">Kestrel {version}</p>
         <div className="modal-actions">
@@ -398,11 +430,12 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
         </button>
         </div>
       </header>
-      {settings && <Settings url={url} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
+      {settings && <Settings url={url} hub={hub} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
     <div className="app">
 
       <AlertBanner hub={hub} refresh={refresh} say={say} />
       {composing && <AlertComposer hub={hub} onClose={() => setComposing(false)} refresh={refresh} say={say} />}
+      {hub.https === false && <div className="banner" role="alert">This hub uses plain HTTP. The admin password and player tokens cross the network unencrypted, so anyone on the same network can read them. Use it only on a network you trust.</div>}
       {lost && <div className="banner" role="alert">Can't reach the hub at {url}. Screens keep showing their current content. Retrying every 5 seconds.</div>}
 
       {view === "screens" ? <Screens hub={hub} refresh={refresh} say={say} onLibrary={() => setView("library")} /> : <Library hub={hub} refresh={refresh} say={say} />}

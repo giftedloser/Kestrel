@@ -75,6 +75,34 @@ mod tls_tests {
         worker.join().unwrap();
         fs::remove_dir_all(data).unwrap();
     }
+
+    #[test]
+    fn generated_certificate_is_trusted_through_its_ca_alone() {
+        let data = std::env::temp_dir().join(format!("kestrel-gen-tls-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let tls = generate_tls(&data).unwrap();
+        let ca_pem = fs::read(s(&tls["ca"])).unwrap();
+        atomic_json(&data.join("hub.json"), &json!({ "ca": tls["ca"] })).unwrap();
+        let server = tiny_http::Server::https("127.0.0.1:0", tiny_http::SslConfig {
+            certificate: fs::read(s(&tls["cert"])).unwrap(), private_key: fs::read(s(&tls["key"])).unwrap(),
+        }).unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let hub = Hub::new(data.clone(), sha256(b"pw"), sha256(b"tok"), HashMap::new(), true).unwrap();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..2 { hub.respond(server.recv_timeout(std::time::Duration::from_secs(10)).unwrap().expect("HTTPS request")); }
+        });
+        tauri::async_runtime::block_on(async {
+            // The same TLS stack the players use, trusting nothing but the hub's CA, by name and by address.
+            let client = reqwest::Client::builder().no_proxy().tls_built_in_root_certs(false).timeout(std::time::Duration::from_secs(5))
+                .add_root_certificate(reqwest::Certificate::from_pem(&ca_pem).unwrap()).build().unwrap();
+            let served = client.get(format!("https://localhost:{port}/kestrel-ca.pem")).send().await.unwrap().bytes().await.unwrap();
+            assert_eq!(served.as_ref(), ca_pem.as_slice());
+            assert_eq!(fingerprint(&served).unwrap(), s(&tls["fingerprint"]));
+            let reply = client.post(format!("https://127.0.0.1:{port}/api/checkin")).header("X-Kestrel-Token", "tok").json(&json!({"host":"GEN-TLS"})).send().await.unwrap();
+            assert_eq!(reply.status().as_u16(), 200);
+        });
+        worker.join().unwrap();
+        fs::remove_dir_all(data).unwrap();
+    }
 }
 
 const ONLINE_SECS: f64 = 90.0; // three missed check-ins
@@ -565,6 +593,14 @@ impl Hub {
                 None => not_found(),
             });
         }
+        // The CA that signs this hub's own certificate. Public: screens check it against its fingerprint.
+        if get && path == "/kestrel-ca.pem" {
+            let ca = s(&self.config()["ca"]);
+            return Some(match fs::read(&ca) {
+                Ok(pem) if !ca.is_empty() => Reply { status: 200, ctype: "application/x-pem-file", body: pem, headers: vec![("Cache-Control", "no-store".into())] },
+                _ => not_found(),
+            });
+        }
         if !get && path == "/api/login" {
             let mut buf = Vec::new();
             let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut buf);
@@ -955,7 +991,9 @@ impl Hub {
             })
             .collect();
         players.sort_by_key(|p| s(&p["host"]));
-        json!({ "players": players, "content": names, "now": t, "alert": state["alert"] })
+        let ca = s(&self.config()["ca"]);
+        let fingerprint = if ca.is_empty() { None } else { fs::read(&ca).ok().and_then(|pem| fingerprint(&pem).ok()) };
+        json!({ "players": players, "content": names, "now": t, "alert": state["alert"], "https": self.tls, "fingerprint": fingerprint })
     }
 
     fn checkin(&self, b: &Value, ip: String) -> Res<Value> {
@@ -1436,6 +1474,149 @@ pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &
     atomic_json(&data.join("hub.json"), &cfg)
 }
 
+// ---------- the hub's own certificate ----------
+//
+// Setup makes a small certificate authority (tls/ca.pem and tls/ca.key) and a hub certificate it signs
+// (tls/hub.pem and tls/hub.key). Screens trust the CA, either from the file or by its fingerprint, so the
+// hub can reissue its own certificate (a new address, or close to expiry) without touching any screen.
+
+const CA_DAYS: u32 = 3650;
+const HUB_CERT_DAYS: u32 = 825; // the longest Apple devices accept for a server certificate
+const REISSUE_DAYS: u32 = 30;
+
+/// The SHA-256 fingerprint of a certificate's DER bytes, as uppercase hex. Screens and the admin app accept
+/// it in place of the CA file.
+pub fn fingerprint(pem: &[u8]) -> Res<String> {
+    let cert = openssl::x509::X509::from_pem(pem).map_err(|e| format!("That isn't a PEM certificate: {e}"))?;
+    let digest = cert.digest(openssl::hash::MessageDigest::sha256()).map_err(|e| e.to_string())?;
+    Ok(digest.iter().map(|b| format!("{b:02X}")).collect())
+}
+
+/// The names and addresses the hub certificate covers: this PC's name, its domain name, localhost, and
+/// its current LAN address.
+fn hub_names() -> (Vec<String>, Vec<String>) {
+    let host = std::env::var("COMPUTERNAME").ok().or_else(|| fs::read_to_string("/etc/hostname").ok()).map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty());
+    let mut names: Vec<String> = host.iter().cloned().collect();
+    if let (Some(host), Ok(domain)) = (&host, std::env::var("USERDNSDOMAIN")) {
+        if !domain.trim().is_empty() { names.push(format!("{host}.{}", domain.trim().to_lowercase())); }
+    }
+    names.push("localhost".into());
+    let mut ips = vec!["127.0.0.1".to_string()];
+    // The address this PC would use to reach another network. Connecting a UDP socket sends nothing.
+    if let Some(ip) = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| { s.connect("192.0.2.1:9")?; s.local_addr() }).ok().map(|a| a.ip()) {
+        if !ip.is_unspecified() && !ip.is_loopback() { ips.push(ip.to_string()); }
+    }
+    (names, ips)
+}
+
+fn random_serial() -> Res<openssl::asn1::Asn1Integer> {
+    let mut serial = openssl::bn::BigNum::new().map_err(|e| e.to_string())?;
+    serial.rand(127, openssl::bn::MsbOption::MAYBE_ZERO, false).map_err(|e| e.to_string())?;
+    serial.to_asn1_integer().map_err(|e| e.to_string())
+}
+
+/// Signs a hub certificate with the CA and writes tls/hub.pem (certificate, then CA) and tls/hub.key.
+fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::PKey<openssl::pkey::Private>) -> Res<()> {
+    use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::{X509, X509NameBuilder, extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName}}};
+    let e = |e: openssl::error::ErrorStack| e.to_string();
+    let (names, ips) = hub_names();
+    let key = PKey::from_rsa(Rsa::generate(2048).map_err(e)?).map_err(e)?;
+    let mut subject = X509NameBuilder::new().map_err(e)?;
+    subject.append_entry_by_text("CN", &names[0]).map_err(e)?;
+    let subject = subject.build();
+    let mut cert = X509::builder().map_err(e)?;
+    cert.set_version(2).map_err(e)?;
+    let serial = random_serial()?;
+    cert.set_serial_number(&serial).map_err(e)?;
+    cert.set_subject_name(&subject).map_err(e)?;
+    cert.set_issuer_name(ca.subject_name()).map_err(e)?;
+    cert.set_pubkey(&key).map_err(e)?;
+    let (from, until) = (Asn1Time::days_from_now(0).map_err(e)?, Asn1Time::days_from_now(HUB_CERT_DAYS).map_err(e)?);
+    cert.set_not_before(&from).map_err(e)?;
+    cert.set_not_after(&until).map_err(e)?;
+    cert.append_extension(BasicConstraints::new().critical().build().map_err(e)?).map_err(e)?;
+    cert.append_extension(KeyUsage::new().critical().digital_signature().key_encipherment().build().map_err(e)?).map_err(e)?;
+    cert.append_extension(ExtendedKeyUsage::new().server_auth().build().map_err(e)?).map_err(e)?;
+    let mut san = SubjectAlternativeName::new();
+    for n in &names { san.dns(n); }
+    for ip in &ips { san.ip(ip); }
+    let san = san.build(&cert.x509v3_context(Some(ca), None)).map_err(e)?;
+    cert.append_extension(san).map_err(e)?;
+    cert.sign(ca_key, MessageDigest::sha256()).map_err(e)?;
+    let mut chain = cert.build().to_pem().map_err(e)?;
+    chain.extend(ca.to_pem().map_err(e)?);
+    write_private(&tls.join("hub.key"), &key.private_key_to_pem_pkcs8().map_err(e)?)?;
+    fs::write(tls.join("hub.pem"), chain).map_err(|e| e.to_string())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Res<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Makes the hub's CA and certificate in <data>/tls. Returns the hub.json fields for them.
+pub fn generate_tls(data: &Path) -> Res<Value> {
+    use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::{X509, X509NameBuilder, extension::{BasicConstraints, KeyUsage, SubjectKeyIdentifier}}};
+    let e = |e: openssl::error::ErrorStack| e.to_string();
+    let tls = data.join("tls");
+    fs::create_dir_all(&tls).map_err(|e| format!("Can't create {}: {e}", tls.display()))?;
+    let ca_key = PKey::from_rsa(Rsa::generate(2048).map_err(e)?).map_err(e)?;
+    let mut name = X509NameBuilder::new().map_err(e)?;
+    name.append_entry_by_text("O", "Kestrel").map_err(e)?;
+    name.append_entry_by_text("CN", &format!("Kestrel hub CA {}", hub_names().0[0])).map_err(e)?;
+    let name = name.build();
+    let mut ca = X509::builder().map_err(e)?;
+    ca.set_version(2).map_err(e)?;
+    let serial = random_serial()?;
+    ca.set_serial_number(&serial).map_err(e)?;
+    ca.set_subject_name(&name).map_err(e)?;
+    ca.set_issuer_name(&name).map_err(e)?;
+    ca.set_pubkey(&ca_key).map_err(e)?;
+    let (from, until) = (Asn1Time::days_from_now(0).map_err(e)?, Asn1Time::days_from_now(CA_DAYS).map_err(e)?);
+    ca.set_not_before(&from).map_err(e)?;
+    ca.set_not_after(&until).map_err(e)?;
+    ca.append_extension(BasicConstraints::new().critical().ca().pathlen(0).build().map_err(e)?).map_err(e)?;
+    ca.append_extension(KeyUsage::new().critical().key_cert_sign().crl_sign().build().map_err(e)?).map_err(e)?;
+    let ski = SubjectKeyIdentifier::new().build(&ca.x509v3_context(None, None)).map_err(e)?;
+    ca.append_extension(ski).map_err(e)?;
+    ca.sign(&ca_key, MessageDigest::sha256()).map_err(e)?;
+    let ca = ca.build();
+    let ca_pem = ca.to_pem().map_err(e)?;
+    write_private(&tls.join("ca.key"), &ca_key.private_key_to_pem_pkcs8().map_err(e)?)?;
+    fs::write(tls.join("ca.pem"), &ca_pem).map_err(|e| e.to_string())?;
+    issue_hub_cert(&tls, &ca, &ca_key)?;
+    Ok(json!({
+        "cert": tls.join("hub.pem"), "key": tls.join("hub.key"), "ca": tls.join("ca.pem"), "tls_generated": true,
+        "fingerprint": fingerprint(&ca_pem)?, "ca_pem": String::from_utf8_lossy(&ca_pem),
+    }))
+}
+
+/// At startup, a certificate setup made is reissued from its CA when it is close to expiry or no longer
+/// covers this PC's current LAN address. Screens trust the CA, so they keep connecting.
+fn refresh_tls(data: &Path, cfg: &Value) {
+    if cfg["tls_generated"].as_bool() != Some(true) { return }
+    let result = (|| -> Res<bool> {
+        let tls = data.join("tls");
+        let cert = openssl::x509::X509::from_pem(&fs::read(s(&cfg["cert"])).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let soon = openssl::asn1::Asn1Time::days_from_now(REISSUE_DAYS).map_err(|e| e.to_string())?;
+        let covered: Vec<String> = cert.subject_alt_names().into_iter().flatten().filter_map(|n| n.ipaddress().map(|b| match b.len() {
+            4 => std::net::IpAddr::from(<[u8; 4]>::try_from(b).unwrap()).to_string(),
+            _ => std::net::IpAddr::from(<[u8; 16]>::try_from(b).unwrap_or([0; 16])).to_string(),
+        })).collect();
+        if cert.not_after() > soon && hub_names().1.iter().all(|ip| covered.contains(ip)) { return Ok(false) }
+        let ca = openssl::x509::X509::from_pem(&fs::read(tls.join("ca.pem")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let ca_key = openssl::pkey::PKey::private_key_from_pem(&fs::read(tls.join("ca.key")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        issue_hub_cert(&tls, &ca, &ca_key)?;
+        Ok(true)
+    })();
+    match result {
+        Ok(true) => log(data, "reissued the hub certificate for this PC's current names and addresses"),
+        Ok(false) => {}
+        Err(e) => log(data, &format!("couldn't check the hub certificate: {e}")),
+    }
+}
+
 /// Saves hub.json as given, for setup's changes to an existing hub.
 pub fn save_config(data: &Path, cfg: &Value) -> Res<()> {
     atomic_json(&data.join("hub.json"), cfg)
@@ -1453,6 +1634,10 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     let port: u16 = env("KESTREL_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
     // Local verification must not expose test credentials or prompt for LAN firewall access.
     let bind = if env("KESTREL_LOOPBACK").as_deref() == Some("1") { "127.0.0.1" } else { "0.0.0.0" };
+    refresh_tls(&data, &cfg);
+    if s(&cfg["cert"]).is_empty() && cfg["http"].as_bool() != Some(true) && cfg.as_object().is_some_and(|o| !o.is_empty()) {
+        log(&data, "warning: this hub has no certificate and serves plain HTTP. Passwords and player tokens cross the network unencrypted.");
+    }
     let server = if !s(&cfg["cert"]).is_empty() {
         let read = |k: &str| fs::read(s(&cfg[k])).map_err(|e| format!("Can't read the {k} file: {e}"));
         tiny_http::Server::https((bind, port), tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })

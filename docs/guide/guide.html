@@ -57,20 +57,20 @@
     <li>Leave the port at 8443 unless something else uses it, then choose <b>Set up hub</b> and approve the Windows permission prompt.</li>
   </ol>
   <figure><img class="shot" src="images/hub-setup.png" style="width:2.9in" alt=""><figcaption>Setting up the hub. It asks for Windows permission once.</figcaption></figure>
-  <p>When it finishes, Kestrel shows the <b>hub address</b> and <b>player token</b>. Copy both somewhere safe, because every screen needs them. From then on the hub starts with Windows, keeps running with nobody signed in, restarts itself if it ever stops, and opens its port in Windows Firewall. The hub program is installed in <code>C:\Program Files\Kestrel</code> and runs as the low-privilege Local Service account.</p>
+  <p>When it finishes, Kestrel shows the <b>hub address</b>, <b>player token</b>, and <b>certificate fingerprint</b>. Copy them somewhere safe, because every screen needs them. From then on the hub starts with Windows, keeps running with nobody signed in, restarts itself if it ever stops, and opens its port in Windows Firewall. The hub program is installed in <code>C:\Program Files\Kestrel</code> and runs as the low-privilege Local Service account.</p>
   <div class="foot"><span>Kestrel user guide</span><span class="n">3</span></div>
 </section>
 
 <!-- 4. HTTPS + The admin app -->
 <section class="page">
-  <div class="call"><p><b>HTTPS.</b> If you have a certificate for the server, add its <code>.pem</code> certificate and key under HTTPS certificate. If it's self-signed, give the same certificate file to the admin app and to each screen when they connect.</p></div>
+  <div class="call"><p><b>HTTPS.</b> The hub uses HTTPS. Setup makes a certificate for it, signed by a small certificate authority of its own, and shows that authority's fingerprint. Screens and Kestrel Admin on other PCs enter the fingerprint under Hub certificate, or use the CA file, <code>kestrel-ca.pem</code>, from <code>C:\Program Files\Kestrel</code> or from <code>https://&lt;hub&gt;:8443/kestrel-ca.pem</code>. If your network has its own certificate authority, add your <code>.pem</code> certificate and key under Certificate instead. Plain HTTP is available under Certificate, but it sends the admin password and player token unencrypted, and Kestrel Admin warns about it.</p></div>
   <div class="rule"></div>
   <div class="kicker">Section 2</div>
   <h1>The admin app</h1>
   <p>There are two ways in, and both show the same app.</p>
   <ul>
     <li><b>The desktop app.</b> Install Kestrel Admin on any PC you manage screens from, and sign in with the hub address and admin password.</li>
-    <li><b>Any browser.</b> Open <code>http://&lt;hub address&gt;:8443/admin/</code> on any PC, tablet, or phone, and sign in with the admin password. Nothing needs installing. Sign-ins last 12 hours while in use.</li>
+    <li><b>Any browser.</b> Open <code>https://&lt;hub address&gt;:8443/admin/</code> on any PC, tablet, or phone, and sign in with the admin password. Nothing needs installing. Sign-ins last 12 hours while in use.</li>
   </ul>
   <p>Several people can be signed in at once. The app refreshes every 5 seconds, so everyone sees the same thing.</p>
   <div class="foot"><span>Kestrel user guide</span><span class="n">4</span></div>
@@ -89,7 +89,7 @@
     <tr><td>Fire TV or Android TV</td><td>Allow apps from unknown sources in the device's developer or security settings, then install <code>Kestrel-Player-1.1.2.apk</code> with the Downloader app or <code>adb install</code>. It shows in the apps row. To start it on boot, allow <b>Display over other apps</b> for Kestrel Player.</td></tr>
     <tr><td>Any smart TV</td><td>No box needed. See the web player below.</td></tr>
   </table>
-  <p>On a player, open the options panel, go to the <b>Hub</b> tab, and enter the hub address and player token. Devices with no computer name, like a Fire TV, get a generated name you can change in the same tab. The screen appears in the admin app within 30 seconds.</p>
+  <p>On a player, open the options panel, go to the <b>Hub</b> tab, and enter the hub address and player token, and the certificate fingerprint under Hub certificate. Devices with no computer name, like a Fire TV, get a generated name you can change in the same tab. The screen appears in the admin app within 30 seconds.</p>
   <div class="foot"><span>Kestrel user guide</span><span class="n">5</span></div>
 </section>
 
@@ -324,8 +324,8 @@
     <h2 style="margin-top:0">Quick reference</h2>
     <table style="margin-bottom:6pt">
       <tr><td style="width:1.3in">Screen options</td><td>Press <kbd>O</kbd>, or the remote's <kbd>Menu</kbd> button. <kbd>Esc</kbd> closes it.</td></tr>
-      <tr><td>Browser admin</td><td><code>http://&lt;hub&gt;:8443/admin/</code></td></tr>
-      <tr><td>Web player</td><td><code>http://&lt;hub&gt;:8443/p/&lt;code&gt;</code>, from the screen's Web player section</td></tr>
+      <tr><td>Browser admin</td><td><code>https://&lt;hub&gt;:8443/admin/</code></td></tr>
+      <tr><td>Web player</td><td><code>https://&lt;hub&gt;:8443/p/&lt;code&gt;</code>, from the screen's Web player section</td></tr>
       <tr><td>Check-ins</td><td>Every 30 seconds. Changes land within about half a minute.</td></tr>
       <tr><td>Screenshots</td><td>Every 2 minutes, or on demand with Take screenshot.</td></tr>
       <tr><td>Offline after</td><td>90 seconds without a check-in.</td></tr>

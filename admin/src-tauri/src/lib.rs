@@ -37,17 +37,45 @@ async fn send(conn: &Conn, path: &str, body: Option<Value>) -> Result<Value, Str
     Ok(json)
 }
 
+/// A certificate fingerprint typed in place of a CA file: hex digits, with or without colons or spaces,
+/// optionally after "sha256:". At least the first 32 of its 64 digits.
+fn as_fingerprint(value: &str) -> Option<String> {
+    let value = value.trim();
+    let value = value.get(..7).filter(|p| p.eq_ignore_ascii_case("sha256:")).map_or(value, |_| &value[7..]);
+    let hex: String = value.chars().filter(|c| !matches!(c, ':' | ' ' | '-')).collect();
+    ((32..=64).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_uppercase())
+}
+
+/// The CA to trust for a hub: read from a file, or fetched from the hub and checked against a fingerprint.
+async fn hub_ca(url: &str, ca: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(expected) = as_fingerprint(ca) else {
+        if ca.trim().is_empty() { return Ok(None) }
+        return std::fs::read(ca.trim()).map(Some).map_err(|e| format!("Can't read the certificate file: {e}"));
+    };
+    // The download itself can't be trusted yet; the fingerprint check is what makes it safe.
+    let probe = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    let res = probe.get(format!("{url}/kestrel-ca.pem")).send().await.map_err(|e| format!("Can't reach the hub: {e}"))?;
+    if !res.status().is_success() {
+        return Err("This hub has no certificate of its own to check. Use its certificate file instead.".into());
+    }
+    let pem = res.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    if !hub::fingerprint(&pem)?.starts_with(&expected) {
+        return Err("The hub's certificate doesn't match that fingerprint. Check the fingerprint in Settings on the hub PC.".into());
+    }
+    Ok(Some(pem))
+}
+
 #[tauri::command]
 async fn connect(state: tauri::State<'_, State>, url: String, password: String, ca_path: String) -> Result<Value, String> {
+    let url = url.trim().trim_end_matches('/').to_string();
     let mut builder = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
-    if !ca_path.trim().is_empty() {
-        let pem = std::fs::read(ca_path.trim()).map_err(|e| format!("Can't read the certificate file: {e}"))?;
+    if let Some(pem) = hub_ca(&url, &ca_path).await? {
         let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| format!("That certificate file isn't valid PEM: {e}"))?;
         builder = builder.add_root_certificate(cert);
     }
     let conn = Conn {
         client: builder.build().map_err(|e| e.to_string())?,
-        url: url.trim().trim_end_matches('/').to_string(),
+        url,
         password,
     };
     let first = send(&conn, "/api/state", None).await?;
@@ -162,6 +190,8 @@ try {{
     if ($LASTEXITCODE -ne 0) {{ throw "Couldn't reset the permissions inside $data." }}
   }}
   [IO.File]::WriteAllText((Join-Path $dir 'hub-info.json'), {info})
+  $ca = Join-Path $dir 'kestrel-ca.pem'
+  if ({ca}) {{ [IO.File]::WriteAllText($ca, {ca}) }} else {{ Remove-Item -LiteralPath $ca -Force -ErrorAction SilentlyContinue }}
   $account = $service.Translate([System.Security.Principal.NTAccount]).Value
   $a = New-ScheduledTaskAction -Execute $hub -Argument {arguments}
   $t = New-ScheduledTaskTrigger -AtStartup
@@ -181,6 +211,7 @@ exit 0
         dir = ps_literal(&dir.to_string_lossy()),
         exe = ps_literal(&exe.to_string_lossy()),
         info = ps_literal(&info.to_string()),
+        ca = ps_literal(info["ca"].as_str().unwrap_or("")),
         arguments = ps_literal(&arguments),
     )
 }
@@ -199,37 +230,79 @@ fn tls_into_data(data: &std::path::Path, from: &str, name: &str) -> Result<Strin
     Ok(to.display().to_string())
 }
 
+/// A new hub's hub.json. Without a certificate of its own, the hub gets one made here (see hub::generate_tls)
+/// unless plain HTTP was chosen, which is recorded as `"http": true`. Returns the scheme, the CA's
+/// fingerprint and the CA itself for screens, empty when the certificate came from elsewhere.
+fn new_config(data: &std::path::Path, password: &str, token: &str, port: u16, cert: &str, key: &str, http: bool) -> Result<Value, String> {
+    if http && !cert.trim().is_empty() {
+        return Err("Choose a certificate or plain HTTP, not both.".into());
+    }
+    if cert.trim().is_empty() != key.trim().is_empty() {
+        return Err("For HTTPS, choose both the certificate file and its key file.".into());
+    }
+    std::fs::create_dir_all(data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
+    let mut extra = json!({});
+    let (cert, key) = if http {
+        extra["http"] = json!(true);
+        (String::new(), String::new())
+    } else if cert.trim().is_empty() {
+        let tls = hub::generate_tls(data)?;
+        extra = json!({ "ca": tls["ca"], "tls_generated": true });
+        (tls["cert"].as_str().unwrap_or("").to_string(), tls["key"].as_str().unwrap_or("").to_string())
+    } else {
+        (tls_into_data(data, cert, "hub.pem")?, tls_into_data(data, key, "hub.key")?)
+    };
+    hub::write_config(data, password, token, port, &cert, &key)?;
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(data.join("hub.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    for (k, v) in extra.as_object().into_iter().flatten() { cfg[k] = v.clone(); }
+    hub::save_config(data, &cfg)?;
+    Ok(ca_info(&cfg, if http { "http" } else { "https" }))
+}
+
+/// The scheme, plus the CA file's text and fingerprint when the hub made its own certificate.
+fn ca_info(cfg: &Value, scheme: &str) -> Value {
+    let pem = cfg["ca"].as_str().filter(|p| !p.is_empty()).and_then(|p| std::fs::read(p).ok());
+    let fingerprint = pem.as_deref().and_then(|p| hub::fingerprint(p).ok());
+    json!({ "scheme": scheme, "fingerprint": fingerprint.unwrap_or_default(), "ca": pem.map(|p| String::from_utf8_lossy(&p).into_owned()).unwrap_or_default() })
+}
+
 /// Makes this PC the hub: saves hub.json in the data folder, then (after one Windows permission
 /// prompt) installs this program as the hub and registers a startup task that runs it as `--hub` in the
 /// background, restarting it if it ever stops. Opens the port in Windows Firewall.
+/// Returns the hub address, plus the CA file and fingerprint screens use to trust its certificate.
 #[tauri::command]
-async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String, update: Option<bool>) -> Result<String, String> {
+#[allow(clippy::too_many_arguments)]
+async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String, update: Option<bool>, http: Option<bool>) -> Result<Value, String> {
     let data = std::path::PathBuf::from(data.trim());
     if cfg!(windows) && !valid_hub_folder(&data) {
         return Err("Choose a full folder below the drive root, like D:\\Kestrel.".into());
     }
     let update = update.unwrap_or(false);
-    // Updating keeps hub.json (password, token, port, certificate) and only installs this version.
-    let (port, scheme) = if update {
-        let found = existing(&data).ok_or("There's no hub in that folder to update.")?;
-        (found["port"].as_u64().map_or(8443, |p| p as u16), found["scheme"].as_str().unwrap_or("http").to_string())
-    } else {
-        (port, if cert.trim().is_empty() { "http" } else { "https" }.to_string())
-    };
     if !cfg!(windows) {
         return Err("On Linux, run kestrel-admin --hub <data folder> as a service instead.".into());
     }
-    if update {
-        // A hub from 1.1.3 or earlier, whose folder this account can still read: its certificate may be
-        // anywhere on the PC, and the hub's new account can only read the data folder.
-        if let Some(mut cfg) = existing(&data).and_then(|found| found.get("config").cloned()) {
+    // Updating keeps hub.json (password, token, port, certificate) and only installs this version.
+    let (port, info) = if update {
+        let found = existing(&data).ok_or("There's no hub in that folder to update.")?;
+        let port = found["port"].as_u64().map_or(8443, |p| p as u16);
+        // A hub from 1.1.3 or earlier, whose folder this account can still read.
+        let info = if let Some(mut cfg) = found.get("config").cloned() {
             let (cert, key) = (cfg["cert"].as_str().unwrap_or("").to_string(), cfg["key"].as_str().unwrap_or("").to_string());
             if !cert.is_empty() && !key.is_empty() {
+                // Its certificate may be anywhere on the PC, and the hub's new account can only read the data folder.
                 cfg["cert"] = json!(tls_into_data(&data, &cert, "hub.pem")?);
                 cfg["key"] = json!(tls_into_data(&data, &key, "hub.key")?);
-                hub::save_config(&data, &cfg)?;
+            } else {
+                // It was set up for plain HTTP, and its screens connect that way. Keep it, as a recorded
+                // choice the admin app warns about.
+                cfg["http"] = json!(true);
             }
-        }
+            hub::save_config(&data, &cfg)?;
+            ca_info(&cfg, found["scheme"].as_str().unwrap_or("http"))
+        } else {
+            found
+        };
+        (port, info)
     } else {
         let configured = match data.join("hub.json").try_exists() {
             Ok(found) => found,
@@ -255,24 +328,17 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
         if port < 1024 {
             return Err("Use a port from 1024 to 65535. 8443 is a good choice.".into());
         }
-        if cert.trim().is_empty() != key.trim().is_empty() {
-            return Err("For HTTPS, choose both the certificate file and its key file.".into());
-        }
-        std::fs::create_dir_all(&data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
-        let (cert, key) = if cert.trim().is_empty() {
-            (String::new(), String::new())
-        } else {
-            (tls_into_data(&data, &cert, "hub.pem")?, tls_into_data(&data, &key, "hub.key")?)
-        };
-        hub::write_config(&data, &password, &token, port, &cert, &key)?;
-    }
+        (port, new_config(&data, &password, &token, port, &cert, &key, http.unwrap_or(false))?)
+    };
+    let scheme = info["scheme"].as_str().unwrap_or("http").to_string();
+    let (fingerprint, ca) = (info["fingerprint"].as_str().unwrap_or("").to_string(), info["ca"].as_str().unwrap_or("").to_string());
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = install_dir();
-    let info = json!({ "data": data.display().to_string(), "port": port, "scheme": scheme });
+    let record = json!({ "data": data.display().to_string(), "port": port, "scheme": scheme, "fingerprint": fingerprint, "ca": ca });
     let elevate = format!(
         "try {{ $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}'; exit $p.ExitCode }} catch {{ exit 1223 }}",
-        encoded_command(&setup_script(&data, &exe, &dir, port, &info))
+        encoded_command(&setup_script(&data, &exe, &dir, port, &record))
     );
     let ran = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &elevate]).status())
         .await
@@ -293,7 +359,8 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
         if let Ok(res) = client.get(format!("{scheme}://127.0.0.1:{port}/admin/")).send().await {
             if res.headers().get("X-Kestrel-Hub").and_then(|v| v.to_str().ok()) == Some(env!("CARGO_PKG_VERSION")) {
                 let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into()).to_lowercase();
-                return Ok(format!("{scheme}://{host}:{port}"));
+                let ca_path = if ca.is_empty() { String::new() } else { dir.join("kestrel-ca.pem").display().to_string() };
+                return Ok(json!({ "url": format!("{scheme}://{host}:{port}"), "ca": ca_path, "fingerprint": fingerprint }));
             }
             other = Some(port_owner(port));
         }
@@ -437,7 +504,7 @@ mod setup_tests {
         std::fs::write(&config, original).unwrap();
         let result = tauri::async_runtime::block_on(setup_hub(
             data.to_string_lossy().into_owned(), "new-password".into(), "new-player-token".into(),
-            8443, String::new(), String::new(), Some(false),
+            8443, String::new(), String::new(), Some(false), None,
         ));
         let saved = std::fs::read(&config).unwrap();
         std::fs::remove_file(&config).unwrap();
@@ -466,7 +533,7 @@ mod setup_tests {
         std::fs::write(data.join("notes.txt"), b"someone else's file").unwrap();
         let result = tauri::async_runtime::block_on(setup_hub(
             data.to_string_lossy().into_owned(), "new-password".into(), "new-player-token".into(),
-            8443, String::new(), String::new(), Some(false),
+            8443, String::new(), String::new(), Some(false), None,
         ));
         let untouched = !data.join("hub.json").exists();
         std::fs::remove_dir_all(&data).unwrap();
@@ -491,6 +558,47 @@ mod setup_tests {
         assert!(script.contains("'S-1-5-19'") && script.contains("-LogonType ServiceAccount") && script.contains("-RunLevel Limited"));
         assert!(!script.contains("SYSTEM") && !script.contains("Highest") && !script.contains("-File"));
         assert!(script.contains("SetAccessRuleProtection($true, $false)"));
+    }
+
+    fn temp_folder(tag: &str) -> std::path::PathBuf {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("kestrel-{tag}-{}-{unique}", std::process::id()))
+    }
+
+    #[test]
+    fn new_hub_gets_its_own_certificate_by_default() {
+        let data = temp_folder("https");
+        let info = new_config(&data, "admin-password", "player-token-0123", 8443, "", "", false).unwrap();
+        let cfg: Value = serde_json::from_str(&std::fs::read_to_string(data.join("hub.json")).unwrap()).unwrap();
+        assert_eq!(info["scheme"], "https");
+        assert!(cfg["http"].is_null() && cfg["tls_generated"] == true);
+        for k in ["cert", "key", "ca"] { assert!(std::path::Path::new(cfg[k].as_str().unwrap()).starts_with(data.join("tls")), "{k}"); }
+        let ca = std::fs::read(cfg["ca"].as_str().unwrap()).unwrap();
+        assert_eq!(info["ca"].as_str().unwrap().as_bytes(), ca.as_slice());
+        assert_eq!(info["fingerprint"].as_str().unwrap(), hub::fingerprint(&ca).unwrap());
+        assert_eq!(as_fingerprint(&info["fingerprint"].as_str().unwrap()[..32]).unwrap(), info["fingerprint"].as_str().unwrap()[..32]);
+        // The hub certificate chains to the CA and names this PC.
+        let chain = openssl::x509::X509::stack_from_pem(&std::fs::read(cfg["cert"].as_str().unwrap()).unwrap()).unwrap();
+        let ca = openssl::x509::X509::from_pem(&ca).unwrap();
+        assert!(chain[0].verify(&ca.public_key().unwrap()).unwrap());
+        let names: Vec<String> = chain[0].subject_alt_names().unwrap().iter().filter_map(|n| n.dnsname().map(str::to_string)).collect();
+        assert!(names.contains(&"localhost".to_string()) && names.contains(&std::env::var("COMPUTERNAME").unwrap().to_lowercase()));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn plain_http_is_only_an_explicit_choice() {
+        let data = temp_folder("http");
+        let info = new_config(&data, "admin-password", "player-token-0123", 8443, "", "", true).unwrap();
+        let cfg: Value = serde_json::from_str(&std::fs::read_to_string(data.join("hub.json")).unwrap()).unwrap();
+        assert_eq!(info["scheme"], "http");
+        assert_eq!(cfg["http"], true);
+        assert_eq!((cfg["cert"].as_str(), info["fingerprint"].as_str()), (Some(""), Some("")));
+        assert!(!data.join("tls").exists());
+        std::fs::remove_dir_all(&data).unwrap();
+        let both = temp_folder("both");
+        assert!(new_config(&both, "admin-password", "player-token-0123", 8443, "C:\\cert.pem", "C:\\key.pem", true).unwrap_err().contains("not both"));
+        let _ = std::fs::remove_dir_all(&both);
     }
 
     #[test]

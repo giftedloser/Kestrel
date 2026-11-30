@@ -75,13 +75,14 @@ impl Config {
                 .filter(|v| !v.is_empty())
         };
         let ca = get("KESTREL_CA", "ca").unwrap_or_default();
+        let server = get("KESTREL_SERVER", "server").ok_or("No hub address yet. Press O to connect this screen.")?.trim_end_matches('/').to_string();
         let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20));
         if !ca.is_empty() {
-            let pem = fs::read(&ca).map_err(|e| format!("Can't read the certificate file {ca}: {e}"))?;
+            let pem = ca_pem(home, &server, &ca)?;
             builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem).map_err(|e| format!("That certificate file isn't valid: {e}"))?);
         }
         Ok(Config {
-            server: get("KESTREL_SERVER", "server").ok_or("No hub address yet. Press O to connect this screen.")?.trim_end_matches('/').to_string(),
+            server,
             token: get("KESTREL_TOKEN", "token").ok_or("No player token yet. Press O to connect this screen.")?,
             ca,
             home: home.to_path_buf(),
@@ -90,6 +91,51 @@ impl Config {
             client: builder.build().map_err(|e| e.to_string())?,
         })
     }
+}
+
+/// A certificate fingerprint typed in place of a CA file: hex digits, with or without colons or spaces,
+/// optionally after "sha256:". At least the first 32 of its 64 digits, as shown in Kestrel Admin.
+pub fn as_fingerprint(value: &str) -> Option<String> {
+    let value = value.trim();
+    let value = value.get(..7).filter(|p| p.eq_ignore_ascii_case("sha256:")).map_or(value, |_| &value[7..]);
+    let hex: String = value.chars().filter(|c| !matches!(c, ':' | ' ' | '-')).collect();
+    ((32..=64).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_uppercase())
+}
+
+/// The SHA-256 fingerprint of the first certificate in a PEM file, as uppercase hex.
+pub fn pem_fingerprint(pem: &[u8]) -> Option<String> {
+    use base64::Engine;
+    use sha2::Digest;
+    let text = std::str::from_utf8(pem).ok()?;
+    let body = text.split("-----BEGIN CERTIFICATE-----").nth(1)?.split("-----END CERTIFICATE-----").next()?;
+    let der = base64::engine::general_purpose::STANDARD.decode(body.chars().filter(|c| !c.is_whitespace()).collect::<String>()).ok()?;
+    Some(sha2::Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect())
+}
+
+/// The CA certificate this screen trusts for its hub. A file path is read as it is. A fingerprint fetches
+/// the hub's CA once from /kestrel-ca.pem, keeps it only if it matches, and saves it as hub-ca.pem.
+fn ca_pem(home: &Path, server: &str, ca: &str) -> Result<Vec<u8>, String> {
+    let Some(expected) = as_fingerprint(ca) else {
+        return fs::read(ca).map_err(|e| format!("Can't read the certificate file {ca}: {e}"));
+    };
+    let matches = |pem: &[u8]| pem_fingerprint(pem).is_some_and(|f| f.starts_with(&expected));
+    let saved = home.join("hub-ca.pem");
+    if let Ok(pem) = fs::read(&saved) {
+        if matches(&pem) { return Ok(pem) }
+    }
+    // The download can't be trusted yet; the fingerprint check is what makes it safe.
+    let pem = reqwest::blocking::Client::builder().danger_accept_invalid_certs(true).timeout(Duration::from_secs(10)).build()
+        .and_then(|c| c.get(format!("{server}/kestrel-ca.pem")).send())
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes())
+        .map_err(|e| format!("Can't get the hub's certificate to check its fingerprint: {e}"))?
+        .to_vec();
+    if !matches(&pem) {
+        return Err("The hub's certificate doesn't match that fingerprint. Check it in Kestrel Admin, under Settings.".into());
+    }
+    fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    write_saved_settings(&saved, &String::from_utf8_lossy(&pem)).map_err(|e| e.to_string())?;
+    Ok(pem)
 }
 
 fn valid_release(rid: &str) -> bool {
@@ -1279,6 +1325,39 @@ pub fn run() {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    const TEST_CA: &str = "-----BEGIN CERTIFICATE-----
+MIIBmzCCAUGgAwIBAgIUeag3hA+euz2c7Ec4T9qp6ukGP/AwCgYIKoZIzj0EAwIw
+IzEhMB8GA1UEAwwYS2VzdHJlbCBmaW5nZXJwcmludCB0ZXN0MB4XDTI2MTEzMDE1
+MzUxNloXDTI2MTIwMTE1MzUxNlowIzEhMB8GA1UEAwwYS2VzdHJlbCBmaW5nZXJw
+cmludCB0ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVII57SzhxkvjCKvj
+tIuj/B7KUIvIedGyQRiXqJ1uLITjO6W57OlleT8SqhTktx0HBVF2ZbalrulhLI44
+3zvCSqNTMFEwHQYDVR0OBBYEFAwWspceVWblXGxSwTraf1z0GUSJMB8GA1UdIwQY
+MBaAFAwWspceVWblXGxSwTraf1z0GUSJMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZI
+zj0EAwIDSAAwRQIhAOg89+A2iw5FVFU+U0V4fu+NmPDWV2md3gSUWq4S+Bq4AiB8
+XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
+-----END CERTIFICATE-----
+";
+
+    #[test]
+    fn fingerprints_match_openssl_and_accept_what_people_type() {
+        // openssl x509 -noout -fingerprint -sha256 gives E7:0C:DB:24:... for TEST_CA.
+        let full = "E70CDB24FA03089F351F0B71899AC0E0326098940AAD607930C759232FA944EC";
+        assert_eq!(pem_fingerprint(TEST_CA.as_bytes()).as_deref(), Some(full));
+        for typed in ["E7:0C:DB:24:FA:03:08:9F:35:1F:0B:71:89:9A:C0:E0", "sha256:e70cdb24 fa03089f 351f0b71 899ac0e0", full] {
+            assert!(full.starts_with(&as_fingerprint(typed).unwrap()), "{typed}");
+        }
+        for not_one in ["/etc/kestrel/ca.pem", "C:\\Kestrel\\ca.pem", "E70CDB24", ""] {
+            assert!(as_fingerprint(not_one).is_none(), "{not_one}");
+        }
+        // A saved CA that matches is used without asking the hub, which isn't running here.
+        let home = std::env::temp_dir().join(format!("kestrel-ca-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("hub-ca.pem"), TEST_CA).unwrap();
+        assert_eq!(ca_pem(&home, "https://127.0.0.1:9", "E70CDB24FA03089F351F0B71899AC0E0").unwrap(), TEST_CA.as_bytes());
+        assert!(ca_pem(&home, "https://127.0.0.1:9", "00000000000000000000000000000000").is_err(), "a different fingerprint never trusts the saved file");
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn saved_connection_and_display_survive_reload_and_failed_save() {

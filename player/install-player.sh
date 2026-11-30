@@ -1,7 +1,7 @@
 #!/bin/bash
 # Kestrel player setup for Raspberry Pi OS (desktop, labwc). Build the player first with
 # ../player-app/build-pi.sh, then run from the desktop user:
-#   sudo ./install-player.sh [https://kestrel.example.local:8443 PLAYER_TOKEN [ca.pem]]
+#   sudo ./install-player.sh [https://kestrel.example.local:8443 PLAYER_TOKEN [ca.pem or certificate fingerprint]]
 # The hub address and token are optional: press O on the screen to connect it.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
@@ -32,9 +32,12 @@ if [ -n "$server$token$ca" ]; then
   env_tmp=$(mktemp /etc/kestrel/agent.env.XXXXXX)
   [ -z "$server" ] || echo "KESTREL_SERVER=$server" >> "$env_tmp"
   [ -z "$token" ] || echo "KESTREL_TOKEN=$token" >> "$env_tmp"
-  if [ -n "$ca" ]; then
+  if [ -f "$ca" ]; then
     install -m 644 "$ca" /etc/kestrel/ca.pem
     echo "KESTREL_CA=/etc/kestrel/ca.pem" >> "$env_tmp"
+  elif [ -n "$ca" ]; then
+    # A certificate fingerprint: the player fetches the hub's CA and keeps it only if it matches.
+    echo "KESTREL_CA=$ca" >> "$env_tmp"
   fi
   mv -f "$env_tmp" /etc/kestrel/agent.env
 elif [ ! -e /etc/kestrel/agent.env ]; then

@@ -170,7 +170,8 @@
     <label class="f">Hub address<input type="text" id="hub-url" placeholder="https://kestrel.example.local:8443" spellcheck="false" autocapitalize="off"></label>
     <label class="f">Player token<input type="password" id="hub-token" placeholder="Leave blank to keep the current token" autocomplete="off"></label>
     <p class="note" id="hub-token-note"></p>
-    <label class="f">Certificate file, only for a self-signed hub<input type="text" id="hub-ca" placeholder="/etc/kestrel/ca.pem" spellcheck="false"></label>
+    <label class="f">Hub certificate: its fingerprint, or a CA file<input type="text" id="hub-ca" placeholder="Fingerprint from Kestrel Admin, or /etc/kestrel/ca.pem" spellcheck="false" autocapitalize="off"></label>
+    <p class="note">For an HTTPS hub, enter the certificate fingerprint shown in Kestrel Admin under Settings. The first 32 characters are enough.</p>
     <div class="btns"><button class="btn primary" data-do="save-hub">Save and connect</button></div>
     <p class="msg" id="hub-msg"></p>
   </div>
