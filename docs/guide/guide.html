@@ -57,7 +57,7 @@
     <li>Leave the port at 8443 unless something else uses it, then choose <b>Set up hub</b> and approve the Windows permission prompt.</li>
   </ol>
   <figure><img class="shot" src="images/hub-setup.png" style="width:2.9in" alt=""><figcaption>Setting up the hub. It asks for Windows permission once.</figcaption></figure>
-  <p>When it finishes, Kestrel shows the <b>hub address</b>, <b>player token</b>, and <b>certificate fingerprint</b>. Copy them somewhere safe, because every screen needs them. From then on the hub starts with Windows, keeps running with nobody signed in, restarts itself if it ever stops, and opens its port in Windows Firewall. The hub program is installed in <code>C:\Program Files\Kestrel</code> and runs as the low-privilege Local Service account.</p>
+  <p>When it finishes, Kestrel shows the <b>hub address</b>, <b>player token</b>, and <b>certificate fingerprint</b>. Copy them somewhere safe, because every screen needs them. From then on the hub starts with Windows, keeps running with nobody signed in, restarts itself if it ever stops, and opens its port in Windows Firewall to the local subnet, on domain and private networks only. The hub program is installed in <code>C:\Program Files\Kestrel</code> and runs as the low-privilege Local Service account.</p>
   <div class="foot"><span>Kestrel user guide</span><span class="n">3</span></div>
 </section>
 

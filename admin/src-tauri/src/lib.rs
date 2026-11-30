@@ -199,7 +199,7 @@ try {{
   $p = New-ScheduledTaskPrincipal -UserId $account -LogonType ServiceAccount -RunLevel Limited
   Register-ScheduledTask -TaskName 'Kestrel Hub' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null
   Get-NetFirewallRule -DisplayName 'Kestrel Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-  New-NetFirewallRule -DisplayName 'Kestrel Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} | Out-Null
+  New-NetFirewallRule -DisplayName 'Kestrel Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -Profile Domain,Private -RemoteAddress LocalSubnet | Out-Null
   Start-ScheduledTask -TaskName 'Kestrel Hub'
 }} catch {{
   try {{ [IO.File]::WriteAllText($failure, ($_ | Out-String)) }} catch {{}}
@@ -558,6 +558,8 @@ mod setup_tests {
         assert!(script.contains("'S-1-5-19'") && script.contains("-LogonType ServiceAccount") && script.contains("-RunLevel Limited"));
         assert!(!script.contains("SYSTEM") && !script.contains("Highest") && !script.contains("-File"));
         assert!(script.contains("SetAccessRuleProtection($true, $false)"));
+        // K3: the hub is reachable only from the local subnet, on domain and private networks.
+        assert!(script.contains("-LocalPort 8443 -Profile Domain,Private -RemoteAddress LocalSubnet"));
     }
 
     fn temp_folder(tag: &str) -> std::path::PathBuf {
