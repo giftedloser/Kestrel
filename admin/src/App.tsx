@@ -214,7 +214,7 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
   const [settingUp, setSettingUp] = useState(demoParam("open") === "setup");
 
   useEffect(() => {
-    if (demoParam("demo") !== null && demoParam("open") !== "setup") connect("http://signage-hub:8443", "demo", "").then((s) => onConnected(s, "http://signage-hub:8443"));
+    if (demoParam("demo") !== null && demoParam("open") !== "setup") connect("https://signage-hub:8443", "demo", "").then((s) => onConnected(s, "https://signage-hub:8443"));
     // In a browser, a sign-in from earlier may still be good.
     if (isWeb) state().then((s) => onConnected(s, location.origin), () => {});
   }, []);
