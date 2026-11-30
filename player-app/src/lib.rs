@@ -279,7 +279,7 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
             fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
             for i in 0..zip.len() {
                 let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
-                let rel = f.enclosed_name().ok_or_else(|| format!("unsafe path in release: {}", f.name()))?;
+                let rel = f.enclosed_name().ok_or_else(|| format!("unsafe path in release: {}", f.name().map(|n| n.into_owned()).unwrap_or_default()))?;
                 let out = tmp.join(rel);
                 if f.is_dir() {
                     fs::create_dir_all(&out).map_err(|e| e.to_string())?;

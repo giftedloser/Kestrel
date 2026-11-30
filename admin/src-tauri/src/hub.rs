@@ -157,7 +157,8 @@ fn stream_response(body: &[u8], zipped: bool, range: Option<&str>) -> std::io::R
             _ => std::io::Error::other(e),
         })?;
         if entry.is_dir() { return Err(std::io::Error::new(std::io::ErrorKind::NotFound,"not a file")) }
-        let data = (entry.size(),entry.data_start(),entry.compressed_size(),entry.compression());
+        let start = entry.data_start().ok_or_else(|| std::io::Error::other("ZIP entry has no data offset"))?;
+        let data = (entry.size(),start,entry.compressed_size(),entry.compression());
         drop(entry); drop(archive);
         file = fs::File::open(&path)?;
         data
@@ -677,7 +678,7 @@ impl Hub {
         fs::File::open(self.data.join("releases").join(format!("{rid}.zip")))
             .ok()
             .and_then(|f| zip::ZipArchive::new(f).ok())
-            .map(|z| z.file_names().map(str::to_string).collect())
+            .map(|z| z.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).collect())
             .unwrap_or_default()
     }
 
