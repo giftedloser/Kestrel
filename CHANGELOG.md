@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Security fixes from the November 2026 review.
+
+- **The hub runs with less power.** Setup installs the hub in `C:\Program Files\Kestrel` and runs it as the Local Service account instead of SYSTEM. The data folder is limited to administrators and the hub, so another account on the PC can't replace the hub or read its files. Setup no longer writes a script to disk before running it as an administrator. A new hub needs a new or empty data folder. Updating a 1.1.3 hub moves it to the new layout and removes the old copy from its data folder.
+- **HTTPS by default.** Setup makes a certificate for the hub and shows its fingerprint. Screens and Kestrel Admin enter the fingerprint, or use the CA file, to trust the hub. Plain HTTP is only an explicit choice at setup, and Kestrel Admin warns while a hub uses it. A 1.1.3 hub on HTTP stays on HTTP when updated, with the warning.
+- **The firewall rule is narrower.** The hub's port is open only to the local subnet, on domain and private networks.
+- **The admin password is stored with Argon2id** and a salt unique to the install. A 1.1.3 hub's password is rehashed at the next sign-in.
+- **Each screen gets its own token** the first time it connects. Settings shows which screens have one and can revoke a screen without touching the others. The shared player token keeps working for screens that haven't connected since the update, and a new shared token no longer cuts off paired screens.
+- **The options panel can be locked with a PIN**, set in Kestrel Admin under Settings. Screens check it themselves, so it holds while the hub is down, and Q no longer closes the player while a PIN is set.
+- **Dependencies updated.** zip moves to version 9 and rustls, rustls-webpki, webpki-roots, quinn, cookie, url, tokio and vite are updated, which clears every advisory `cargo audit` and `npm audit` reported. chrono is reported as unmaintained, with no replacement release yet.
+- Added SECURITY.md, Dependabot, and a weekly dependency audit workflow.
+
 ## 1.1.3
 
 - Player connection and display saves are flushed to disk, preserve the current token when left blank, report damaged settings, and recover from a startup configuration failure.

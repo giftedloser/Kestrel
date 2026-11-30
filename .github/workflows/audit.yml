@@ -1,0 +1,41 @@
+# Copy to .github/workflows/audit.yml in Kestrel.
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: "17 14 * * 1"
+  push:
+    paths: ["**/Cargo.lock", "**/package-lock.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [admin/src-tauri, player-app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+        working-directory: ${{ matrix.dir }}
+
+  npm-audit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [admin, player-app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: ${{ matrix.dir }}
