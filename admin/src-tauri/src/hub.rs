@@ -17,6 +17,28 @@ mod tls_tests {
     use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::{X509, X509NameBuilder, extension::{BasicConstraints, KeyUsage, ExtendedKeyUsage, SubjectAlternativeName}}};
 
     #[test]
+    fn renewal_keeps_the_names_of_the_current_certificate() {
+        let data = std::env::temp_dir().join(format!("kestrel-renew-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let made = generate_tls(&data).unwrap();
+        let tls = data.join("tls");
+        let ca = X509::from_pem(&fs::read(tls.join("ca.pem")).unwrap()).unwrap();
+        let ca_key = PKey::private_key_from_pem(&fs::read(tls.join("ca.key")).unwrap()).unwrap();
+        // What setup made on a domain-joined PC, a day from expiry. The hub's own account has no
+        // USERDNSDOMAIN, so the domain name can only come from this certificate.
+        let mut names = hub_names().0;
+        names.insert(1, "signage-hub.corp.example".into());
+        issue_hub_cert(&tls, &ca, &ca_key, &names, 1).unwrap();
+        refresh_tls(&data, &json!({ "tls_generated": true, "cert": made["cert"] }));
+        let chain = X509::stack_from_pem(&fs::read(tls.join("hub.pem")).unwrap()).unwrap();
+        let renewed = &chain[0];
+        assert!(renewed.not_after() > Asn1Time::days_from_now(REISSUE_DAYS).unwrap(), "renewed");
+        assert!(renewed.verify(&ca.public_key().unwrap()).unwrap(), "signed by the same CA");
+        let dns: Vec<String> = renewed.subject_alt_names().unwrap().iter().filter_map(|n| n.dnsname().map(str::to_string)).collect();
+        for name in names { assert!(dns.contains(&name), "{name} missing from {dns:?}"); }
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn https_checkin_verifies_certificate_and_token() {
         let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
         let mut name = X509NameBuilder::new().unwrap();
@@ -1781,11 +1803,25 @@ fn random_serial() -> Res<openssl::asn1::Asn1Integer> {
     serial.to_asn1_integer().map_err(|e| e.to_string())
 }
 
-/// Signs a hub certificate with the CA and writes tls/hub.pem (certificate, then CA) and tls/hub.key.
-fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::PKey<openssl::pkey::Private>) -> Res<()> {
+/// The names a renewed hub certificate covers: every name in the current one, so screens that connect by
+/// a name setup saw (such as the domain name, which the hub's own account can't look up) keep working,
+/// plus this PC's current names.
+fn renewal_names(current: &openssl::x509::X509) -> Vec<String> {
+    let mut names: Vec<String> = current.subject_alt_names().into_iter().flatten().filter_map(|n| n.dnsname().map(str::to_lowercase)).collect();
+    for name in hub_names().0 {
+        if !names.contains(&name) { names.push(name) }
+    }
+    names
+}
+
+/// Signs a hub certificate for these names and this PC's current addresses with the CA, valid for `days`,
+/// and writes tls/hub.pem (certificate, then CA) and tls/hub.key.
+fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::PKey<openssl::pkey::Private>, names: &[String], days: u32) -> Res<()> {
     use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::{X509, X509NameBuilder, extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName}}};
     let e = |e: openssl::error::ErrorStack| e.to_string();
-    let (names, ips) = hub_names();
+    let ips = hub_names().1;
+    let names = names.iter().filter(|n| !n.is_empty()).cloned().collect::<Vec<_>>();
+    if names.is_empty() { return Err("no names for the hub certificate".into()) }
     let key = PKey::from_rsa(Rsa::generate(2048).map_err(e)?).map_err(e)?;
     let mut subject = X509NameBuilder::new().map_err(e)?;
     subject.append_entry_by_text("CN", &names[0]).map_err(e)?;
@@ -1797,7 +1833,7 @@ fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::
     cert.set_subject_name(&subject).map_err(e)?;
     cert.set_issuer_name(ca.subject_name()).map_err(e)?;
     cert.set_pubkey(&key).map_err(e)?;
-    let (from, until) = (Asn1Time::days_from_now(0).map_err(e)?, Asn1Time::days_from_now(HUB_CERT_DAYS).map_err(e)?);
+    let (from, until) = (Asn1Time::days_from_now(0).map_err(e)?, Asn1Time::days_from_now(days).map_err(e)?);
     cert.set_not_before(&from).map_err(e)?;
     cert.set_not_after(&until).map_err(e)?;
     cert.append_extension(BasicConstraints::new().critical().build().map_err(e)?).map_err(e)?;
@@ -1860,7 +1896,7 @@ pub fn generate_tls(data: &Path) -> Res<Value> {
     let ca_pem = ca.to_pem().map_err(e)?;
     write_private(&tls.join("ca.key"), &ca_key.private_key_to_pem_pkcs8().map_err(e)?)?;
     fs::write(tls.join("ca.pem"), &ca_pem).map_err(|e| e.to_string())?;
-    issue_hub_cert(&tls, &ca, &ca_key)?;
+    issue_hub_cert(&tls, &ca, &ca_key, &hub_names().0, HUB_CERT_DAYS)?;
     Ok(json!({
         "cert": tls.join("hub.pem"), "key": tls.join("hub.key"), "ca": tls.join("ca.pem"), "tls_generated": true,
         "fingerprint": fingerprint(&ca_pem)?, "ca_pem": String::from_utf8_lossy(&ca_pem),
@@ -1868,7 +1904,8 @@ pub fn generate_tls(data: &Path) -> Res<Value> {
 }
 
 /// At startup, a certificate setup made is reissued from its CA when it is close to expiry or no longer
-/// covers this PC's current LAN address. Screens trust the CA, so they keep connecting.
+/// covers this PC's current LAN address. It keeps every name the current certificate has. Screens trust
+/// the CA, so they keep connecting.
 fn refresh_tls(data: &Path, cfg: &Value) {
     if cfg["tls_generated"].as_bool() != Some(true) { return }
     let result = (|| -> Res<bool> {
@@ -1882,7 +1919,7 @@ fn refresh_tls(data: &Path, cfg: &Value) {
         if cert.not_after() > soon && hub_names().1.iter().all(|ip| covered.contains(ip)) { return Ok(false) }
         let ca = openssl::x509::X509::from_pem(&fs::read(tls.join("ca.pem")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let ca_key = openssl::pkey::PKey::private_key_from_pem(&fs::read(tls.join("ca.key")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        issue_hub_cert(&tls, &ca, &ca_key)?;
+        issue_hub_cert(&tls, &ca, &ca_key, &renewal_names(&cert), HUB_CERT_DAYS)?;
         Ok(true)
     })();
     match result {
