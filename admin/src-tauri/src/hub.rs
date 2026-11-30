@@ -56,7 +56,7 @@ mod tls_tests {
         }).unwrap();
         let address = server.server_addr().to_ip().unwrap();
         let data = std::env::temp_dir().join(format!("kestrel-https-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        let hub = Hub::new(data.clone(), sha256(b"test-password"), sha256(b"test-token"), HashMap::new(), true).unwrap();
+        let hub = Hub::new(data.clone(), Password::Argon2(hash_password("test-password", &new_salt()).unwrap()), sha256(b"test-token"), HashMap::new(), true).unwrap();
         let worker = std::thread::spawn(move || {
             for _ in 0..2 {
                 hub.respond(server.recv_timeout(std::time::Duration::from_secs(10)).unwrap().expect("HTTPS request"));
@@ -86,7 +86,7 @@ mod tls_tests {
             certificate: fs::read(s(&tls["cert"])).unwrap(), private_key: fs::read(s(&tls["key"])).unwrap(),
         }).unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
-        let hub = Hub::new(data.clone(), sha256(b"pw"), sha256(b"tok"), HashMap::new(), true).unwrap();
+        let hub = Hub::new(data.clone(), Password::Argon2(hash_password("pw", &new_salt()).unwrap()), sha256(b"tok"), HashMap::new(), true).unwrap();
         let worker = std::thread::spawn(move || {
             for _ in 0..2 { hub.respond(server.recv_timeout(std::time::Duration::from_secs(10)).unwrap().expect("HTTPS request")); }
         });
@@ -188,6 +188,42 @@ fn stream_response(body: &[u8], zipped: bool, range: Option<&str>) -> std::io::R
 
 fn defaults() -> Value {
     json!({ "fit": "fit", "rotate": 0, "loop": true, "interval": 10, "resolution": "1920x1080", "zoom": 100 })
+}
+
+/// The admin password as stored in hub.json. Hubs set up by 1.1.3 or earlier have an unsalted SHA-256,
+/// which is accepted once, at the next successful sign-in, and replaced with Argon2id.
+#[derive(Clone)]
+pub enum Password {
+    Argon2(String),       // a PHC string: $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>
+    LegacySha256(String), // hex
+}
+
+/// A new random salt for this install, in the PHC salt encoding.
+pub fn new_salt() -> String {
+    let mut buf = [0u8; 16];
+    getrandom::getrandom(&mut buf).expect("the OS random number generator");
+    argon2::password_hash::SaltString::encode_b64(&buf).expect("16 bytes is a valid salt").to_string()
+}
+
+/// Argon2id with the crate's defaults (19 MiB, 2 passes, 1 lane) and this install's salt.
+pub fn hash_password(password: &str, salt: &str) -> Res<String> {
+    use argon2::PasswordHasher;
+    let salt = argon2::password_hash::SaltString::from_b64(salt).map_err(|e| format!("bad password salt: {e}"))?;
+    argon2::Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
+}
+
+fn argon2_matches(password: &str, phc: &str) -> bool {
+    use argon2::PasswordVerifier;
+    argon2::password_hash::PasswordHash::new(phc).is_ok_and(|hash| argon2::Argon2::default().verify_password(password.as_bytes(), &hash).is_ok())
+}
+
+/// The stored admin password from hub.json, or None if there isn't one.
+fn stored_password(cfg: &Value) -> Option<Password> {
+    match (cfg["password_argon2"].as_str(), cfg["password_sha256"].as_str()) {
+        (Some(phc), _) if !phc.is_empty() => Some(Password::Argon2(phc.to_string())),
+        (_, Some(hex)) if !hex.is_empty() => Some(Password::LegacySha256(hex.to_string())),
+        _ => None,
+    }
 }
 
 pub fn sha256(s: &[u8]) -> String {
@@ -359,7 +395,11 @@ fn s(v: &Value) -> String {
 
 pub struct Hub {
     data: PathBuf,
-    password_hash: String,
+    password: Mutex<Password>,
+    // Argon2 is slow on purpose, and the admin app signs every request. After one successful check, a
+    // keyed SHA-256 of the password (key random per process, kept in memory only) confirms it quickly.
+    verified: Mutex<Option<String>>,
+    verify_key: String,
     token_hash: Mutex<String>, // replaced by New token in Settings
     lock: Mutex<()>, // ponytail: one lock around state.json, fine for dozens of screens
     content_lock: Mutex<()>, // content folder writes, so a big upload doesn't hold up check-ins
@@ -411,7 +451,7 @@ fn pick(schedule: &Value, main: Option<&str>, day: i64, hhmm: &str, have: &dyn F
 }
 
 impl Hub {
-    pub fn new(data: PathBuf, password_hash: String, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Res<Self> {
+    pub fn new(data: PathBuf, password: Password, token_hash: String, assets: HashMap<String, Vec<u8>>, tls: bool) -> Res<Self> {
         let path = data.join("state.json");
         let recovery = |why: String| format!("Can't recover {}: {why}. The original is preserved. Restore a valid state.json before starting this hub.", path.display());
         let state = match fs::read(&path) {
@@ -425,7 +465,7 @@ impl Hub {
         };
         fs::create_dir_all(data.join("content")).map_err(|e| e.to_string())?;
         fs::create_dir_all(data.join("releases")).map_err(|e| e.to_string())?;
-        Ok(Hub { data, password_hash, token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
+        Ok(Hub { data, password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
     }
 
     fn config(&self) -> Value {
@@ -450,6 +490,53 @@ impl Hub {
         atomic_json(&self.data.join("hub.json"), &cfg)?;
         *self.token_hash.lock().unwrap_or_else(|e| e.into_inner()) = sha256(token.as_bytes());
         Ok(token)
+    }
+
+    /// Checks the admin password. A legacy SHA-256 match is accepted this once, and the password is
+    /// rehashed with Argon2id and this install's salt, and saved, before the reply goes out.
+    fn password_ok(&self, password: &str) -> bool {
+        if password.is_empty() { return false }
+        let tag = sha256(format!("{}\0{password}", self.verify_key).as_bytes());
+        if self.verified.lock().unwrap_or_else(PoisonError::into_inner).as_deref().is_some_and(|t| same(t, &tag)) {
+            return true;
+        }
+        let current = self.password.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let ok = match current {
+            Password::Argon2(phc) => argon2_matches(password, &phc),
+            Password::LegacySha256(hex) => same(&sha256(password.as_bytes()), &hex) && self.upgrade_password(password),
+        };
+        if ok { *self.verified.lock().unwrap_or_else(PoisonError::into_inner) = Some(tag) }
+        ok
+    }
+
+    /// Replaces a legacy SHA-256 password in hub.json with Argon2id. True once the new hash is in use.
+    fn upgrade_password(&self, password: &str) -> bool {
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Password::Argon2(phc) = &*self.password.lock().unwrap_or_else(PoisonError::into_inner) {
+            return argon2_matches(password, phc); // another sign-in upgraded it first
+        }
+        let result = (|| -> Res<String> {
+            let mut cfg = self.config();
+            let salt = cfg["password_salt"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(new_salt);
+            let phc = hash_password(password, &salt)?;
+            cfg["password_salt"] = json!(salt);
+            cfg["password_argon2"] = json!(phc);
+            cfg.as_object_mut().ok_or("hub.json isn't an object")?.remove("password_sha256");
+            atomic_json(&self.data.join("hub.json"), &cfg)?;
+            Ok(phc)
+        })();
+        match result {
+            Ok(phc) => {
+                *self.password.lock().unwrap_or_else(PoisonError::into_inner) = Password::Argon2(phc);
+                log(&self.data, "admin password rehashed with Argon2id");
+                true
+            }
+            Err(e) => {
+                // Refused rather than left on the old hash: the next sign-in tries again.
+                log(&self.data, &format!("couldn't rehash the admin password: {e}"));
+                false
+            }
+        }
     }
 
     /// Too many wrong passwords or tokens from one address in the last few minutes.
@@ -609,7 +696,7 @@ impl Hub {
             if self.locked_out(&ip) {
                 return Some(Reply { status: 429, ctype: "application/json", body: br#"{"error":"Too many wrong passwords. Wait 5 minutes and try again."}"#.to_vec(), headers: vec![] });
             }
-            if pw.is_empty() || !same(&sha256(pw.as_bytes()), &self.password_hash) {
+            if !self.password_ok(&pw) {
                 self.failed(&ip);
                 return Some(Reply { status: 401, ctype: "application/json", body: br#"{"error":"Wrong password."}"#.to_vec(), headers: vec![] });
             }
@@ -1197,7 +1284,7 @@ impl Hub {
             .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|b| b.split_once(':').map(|(_, pw)| pw.to_string()))
-            .is_some_and(|pw| !pw.is_empty() && same(&sha256(pw.as_bytes()), &self.password_hash));
+            .is_some_and(|pw| self.password_ok(&pw));
         let admin = admin_pw
             // Browser admin: a session cookie, plus a custom header on changes, which other sites can't send.
             || (cookie(req, "kestrel_session").is_some_and(|t| self.session_ok(&t))
@@ -1466,11 +1553,13 @@ fn chrono_like_now() -> String {
     format!("{:.0}", now()) // ponytail: unix seconds in the log; swap for a formatted time if people read it often
 }
 
-/// hub.json in the data folder: hashed password and token, port, and optional TLS files.
+/// hub.json in the data folder: the password as Argon2id with this install's salt, the token and its hash,
+/// port, and optional TLS files.
 pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &str, key: &str) -> Res<()> {
     fs::create_dir_all(data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
+    let salt = new_salt();
     // The token is kept as well as its hash so Settings can show it again; screens store it in plain text anyway.
-    let cfg = json!({ "password_sha256": sha256(password.as_bytes()), "token_sha256": sha256(token.as_bytes()), "token": token, "port": port, "cert": cert, "key": key });
+    let cfg = json!({ "password_argon2": hash_password(password, &salt)?, "password_salt": salt, "token_sha256": sha256(token.as_bytes()), "token": token, "port": port, "cert": cert, "key": key });
     atomic_json(&data.join("hub.json"), &cfg)
 }
 
@@ -1626,11 +1715,14 @@ pub fn save_config(data: &Path, cfg: &Value) -> Res<()> {
 pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     let cfg: Value = fs::read_to_string(data.join("hub.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let password_hash = env("KESTREL_PASSWORD").map(|p| sha256(p.as_bytes())).unwrap_or_else(|| s(&cfg["password_sha256"]));
+    let password = match env("KESTREL_PASSWORD") {
+        Some(p) => Some(Password::Argon2(hash_password(&p, &new_salt())?)), // kept in memory only
+        None => stored_password(&cfg),
+    };
     let token_hash = env("KESTREL_TOKEN").map(|t| sha256(t.as_bytes())).unwrap_or_else(|| s(&cfg["token_sha256"]));
-    if password_hash.is_empty() || token_hash.is_empty() {
+    let (Some(password), false) = (password, token_hash.is_empty()) else {
         return Err(format!("No hub settings in {}. Set this PC up as the hub from Kestrel Admin first.", data.display()));
-    }
+    };
     let port: u16 = env("KESTREL_PORT").and_then(|p| p.parse().ok()).or(cfg["port"].as_u64().map(|p| p as u16)).unwrap_or(8443);
     // Local verification must not expose test credentials or prompt for LAN firewall access.
     let bind = if env("KESTREL_LOOPBACK").as_deref() == Some("1") { "127.0.0.1" } else { "0.0.0.0" };
@@ -1646,7 +1738,7 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     }
     .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
     // The startup task has no console, so a hub that can't start says why in hub.log.
-    let hub = Arc::new(Hub::new(data.clone(), password_hash, token_hash, assets, !s(&cfg["cert"]).is_empty()).inspect_err(|e| log(&data, e))?);
+    let hub = Arc::new(Hub::new(data.clone(), password, token_hash, assets, !s(&cfg["cert"]).is_empty()).inspect_err(|e| log(&data, e))?);
     log(&data, &format!("Kestrel hub serving {} on port {port}", data.display()));
     let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for req in server.incoming_requests() {
@@ -1669,4 +1761,62 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kestrel-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()))
+    }
+    fn read(data: &Path) -> Value {
+        serde_json::from_str(&fs::read_to_string(data.join("hub.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn new_hubs_store_argon2id_with_an_install_salt() {
+        let (a, b) = (temp("argon-a"), temp("argon-b"));
+        write_config(&a, "correct horse", "player-token-0123", 8443, "", "").unwrap();
+        write_config(&b, "correct horse", "player-token-0123", 8443, "", "").unwrap();
+        let (cfg, other) = (read(&a), read(&b));
+        assert!(cfg["password_sha256"].is_null(), "no unsalted hash is written");
+        let phc = s(&cfg["password_argon2"]);
+        assert!(phc.starts_with("$argon2id$v=19$"), "{phc}");
+        assert!(phc.contains(&format!("${}$", s(&cfg["password_salt"]))), "hashed with this install's salt");
+        assert_ne!(cfg["password_salt"], other["password_salt"]);
+        assert_ne!(cfg["password_argon2"], other["password_argon2"], "the same password hashes differently per install");
+        let hub = Hub::new(a.clone(), stored_password(&cfg).unwrap(), sha256(b"t"), HashMap::new(), false).unwrap();
+        assert!(hub.password_ok("correct horse"));
+        assert!(hub.password_ok("correct horse"), "the in-memory check agrees on the next request");
+        assert!(!hub.password_ok("correct horse "));
+        assert!(!hub.password_ok(""));
+        for d in [a, b] { fs::remove_dir_all(d).unwrap(); }
+    }
+
+    #[test]
+    fn legacy_sha256_is_accepted_once_then_replaced_with_argon2id() {
+        let data = temp("legacy");
+        fs::create_dir_all(&data).unwrap();
+        let legacy = json!({ "password_sha256": sha256(b"old password"), "token_sha256": sha256(b"tok"), "token": "tok", "port": 8443, "cert": "", "key": "" });
+        atomic_json(&data.join("hub.json"), &legacy).unwrap();
+        let hub = Hub::new(data.clone(), stored_password(&legacy).unwrap(), sha256(b"tok"), HashMap::new(), false).unwrap();
+        assert!(!hub.password_ok("wrong password"));
+        assert_eq!(read(&data), legacy, "a wrong password changes nothing");
+        assert!(!hub.password_ok(&sha256(b"old password")), "the stored hash is not itself a password");
+
+        assert!(hub.password_ok("old password"), "the old hash is accepted at sign-in");
+        let cfg = read(&data);
+        assert!(cfg["password_sha256"].is_null(), "and removed");
+        assert!(s(&cfg["password_argon2"]).starts_with("$argon2id$") && !s(&cfg["password_salt"]).is_empty());
+        assert_eq!((&cfg["token"], &cfg["port"]), (&legacy["token"], &legacy["port"]), "the rest of hub.json is kept");
+        assert!(matches!(*hub.password.lock().unwrap(), Password::Argon2(_)));
+
+        // After a restart only the Argon2id hash exists.
+        let restarted = Hub::new(data.clone(), stored_password(&cfg).unwrap(), sha256(b"tok"), HashMap::new(), false).unwrap();
+        assert!(matches!(stored_password(&cfg), Some(Password::Argon2(_))));
+        assert!(restarted.password_ok("old password"));
+        assert!(!restarted.password_ok("wrong password"));
+        fs::remove_dir_all(data).unwrap();
+    }
 }
