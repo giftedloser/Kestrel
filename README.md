@@ -1,3 +1,5 @@
+Status: Maintained when I have time. Side project, no support promised.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
   <img alt="Kestrel. Every screen, one place." src="docs/images/banner-light.png">
@@ -113,3 +115,7 @@ To run the hub on a Linux server, build the admin app there and run `kestrel-adm
 </details>
 
 See [CHANGELOG.md](CHANGELOG.md) for what's new in each release.
+
+## License
+
+Kestrel is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for the copyright notice. Third-party components keep their own licenses, listed in the notices that ship with each installer.
