@@ -234,6 +234,28 @@ fn tls_into_data(data: &std::path::Path, from: &str, name: &str) -> Result<Strin
     Ok(to.display().to_string())
 }
 
+/// Before setup writes the password hash, the player token and the certificate keys into a new data
+/// folder, it limits the folder to this account, Administrators and LocalService. Otherwise they would
+/// inherit the drive's permissions, often readable by every signed-in user, until the elevated step locks
+/// the folder, or for good if that step is declined. The elevated step then removes this account.
+fn lock_new_folder(data: &std::path::Path) -> Result<(), String> {
+    if !cfg!(windows) { return Ok(()) }
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(domain), Ok(name)) if !domain.is_empty() => format!("{domain}\\{name}"),
+        (_, Ok(name)) => name,
+        _ => return Err("Can't tell which account is running setup.".into()),
+    };
+    let mut icacls = std::process::Command::new("icacls");
+    icacls.arg(data).args(["/inheritance:r", "/grant:r"]).arg(format!("{user}:(OI)(CI)F")).args(["*S-1-5-32-544:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", "/Q"]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut icacls, 0x0800_0000); // no console window
+    let out = icacls.output().map_err(|e| format!("Can't limit access to {}: {e}", data.display()))?;
+    if !out.status.success() {
+        return Err(format!("Can't limit access to {}: {}", data.display(), String::from_utf8_lossy(&out.stdout).trim()));
+    }
+    Ok(())
+}
+
 /// A new hub's hub.json. Without a certificate of its own, the hub gets one made here (see hub::generate_tls)
 /// unless plain HTTP was chosen, which is recorded as `"http": true`. Returns the scheme, the CA's
 /// fingerprint and the CA itself for screens, empty when the certificate came from elsewhere.
@@ -245,6 +267,7 @@ fn new_config(data: &std::path::Path, password: &str, token: &str, port: u16, ce
         return Err("For HTTPS, choose both the certificate file and its key file.".into());
     }
     std::fs::create_dir_all(data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
+    lock_new_folder(data)?;
     let mut extra = json!({});
     let (cert, key) = if http {
         extra["http"] = json!(true);
@@ -575,6 +598,12 @@ mod setup_tests {
     fn new_hub_gets_its_own_certificate_by_default() {
         let data = temp_folder("https");
         let info = new_config(&data, "admin-password", "player-token-0123", 8443, "", "", false).unwrap();
+        // The keys and hub.json are never readable by other accounts, even before the elevated step.
+        for path in [data.clone(), data.join("tls").join("ca.key"), data.join("hub.json")] {
+            let acl = String::from_utf8(std::process::Command::new("icacls").arg(&path).output().unwrap().stdout).unwrap();
+            assert!(acl.contains("NT AUTHORITY\\LOCAL SERVICE") && acl.contains("BUILTIN\\Administrators"), "{acl}");
+            for other in ["Everyone", "BUILTIN\\Users", "Authenticated Users", "NT AUTHORITY\\SYSTEM"] { assert!(!acl.contains(other), "{other} in {acl}"); }
+        }
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(data.join("hub.json")).unwrap()).unwrap();
         assert_eq!(info["scheme"], "https");
         assert!(cfg["http"].is_null() && cfg["tls_generated"] == true);

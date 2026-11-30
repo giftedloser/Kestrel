@@ -1815,9 +1815,18 @@ fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::
     fs::write(tls.join("hub.pem"), chain).map_err(|e| e.to_string())
 }
 
+/// Writes a private key. On Unix the file is owner-only from the moment it exists. On Windows it takes the
+/// folder's ACL, which setup limits before any key is made (see lock_new_folder in lib.rs).
 fn write_private(path: &Path, bytes: &[u8]) -> Res<()> {
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+    file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
+    drop(file);
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
