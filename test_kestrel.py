@@ -187,6 +187,19 @@ try:
     assert call("/api/forget", {"host": "old-player"})[0] == 200 and pairs("old-player", "tok")[0] == 200, "a forgotten screen starts over"
     assert call("/api/forget", {"host": "old-player"})[0] == 200
 
+    # K6: an options PIN from the admin app reaches players at check-in, as a salted hash only
+    assert call("/api/state")[1]["options_pin"] is False
+    assert call("/api/checkin", {"host": "grill-menu-1"}, password=None, token="tok")[1]["options_pin"] is None
+    for bad in ["12", "123456789", "12a4", "12 34"]:
+        assert call("/api/options-pin", {"pin": bad})[0] == 400, bad
+    assert call("/api/options-pin", {"pin": "2468"}, password=None)[0] == 401, "admins only"
+    assert call("/api/options-pin", {"pin": "2468"})[0] == 200 and call("/api/state")[1]["options_pin"] is True
+    sent = call("/api/checkin", {"host": "grill-menu-1"}, password=None, token="tok")[1]["options_pin"]
+    import hashlib
+    assert set(sent) == {"salt", "sha256"} and "2468" not in json.dumps(sent)
+    assert sent["sha256"] == hashlib.sha256(f'{sent["salt"]}:2468'.encode()).hexdigest()
+    assert "2468" not in (DATA / "hub.json").read_text(), "the hub keeps only the hash"
+
     # add, edit, and display settings
     assert call("/api/add", {"host": "cafe-1", "label": "Sunrise Cafe host stand", "location": "Sunrise Cafe entrance", "group": "Sunrise Cafe"})[0] == 200
     assert call("/api/add", {"host": "cafe-1"})[0] == 400, "no duplicates"
@@ -405,6 +418,15 @@ try:
     assert json.load(raw(f"/p/{code}/m"))["alert"]["title"] == "Web alert", "alerts reach a browser while its options are open"
     assert call("/api/alert/clear", {})[0] == 200
     assert json.load(raw(f"/p/{code}/m"))["alert"] is None, "browser poll clears alerts too"
+    # The web player asks the hub to check the options PIN, with the password lockout
+    assert '"pin":true' in raw(f"/p/{code}").read().decode()
+    unlock = lambda pin, c=code: status_of(lambda: raw(f"/p/{c}/unlock", json.dumps({"pin": pin}).encode(), {"Content-Type": "application/json"}))
+    assert unlock("2468") == 200 and unlock("1111") == 403 and unlock("2468", "NOTACODE") == 404
+    pin_sig = json.load(raw(f"/p/{code}/m"))["sig"]
+    assert call("/api/options-pin", {"pin": ""})[0] == 200 and call("/api/state")[1]["options_pin"] is False
+    assert json.load(raw(f"/p/{code}/m"))["sig"] != pin_sig, "removing the PIN reloads web players"
+    assert call("/api/checkin", {"host": "grill-menu-1"}, password=None, token="tok")[1]["options_pin"] is None
+    assert unlock("anything") == 200, "no PIN, no lock"
     new = call("/api/webcode", {"host": "grill-menu-1", "reset": True})[1]["code"]
     assert new != code and status_of(lambda: raw(f"/p/{code}")) == 404
 

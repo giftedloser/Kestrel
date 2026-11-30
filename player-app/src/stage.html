@@ -120,6 +120,11 @@
   .pf { padding: 14px 28px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
   [hidden] { display: none !important; }
   .stack { display: grid; gap: 12px; }
+  /* Options PIN: same place and look as the panel, shown first when Kestrel Admin set a PIN */
+  .pin { position: fixed; inset: 0 0 0 auto; width: min(520px, 100vw); background: var(--panel); border-left: 1px solid var(--line);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); z-index: 11; font-family: var(--font); display: grid; align-content: center; gap: 18px; padding: 28px; box-sizing: border-box; }
+  .pin h2 { margin: 0; font-size: 30px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em; }
+  body.pin-open { cursor: default; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
@@ -187,6 +192,14 @@
   </div>
   <div class="pf">Press O, Menu, or Esc to close. Arrow keys move between controls. Closes by itself after 2 minutes.</div>
 </aside>
+
+<div id="pin" class="pin" role="dialog" aria-label="Screen options PIN" hidden>
+  <h2>Screen options are locked</h2>
+  <p class="note">Enter the PIN set in Kestrel Admin.</p>
+  <label class="f">PIN<input type="password" id="pin-input" inputmode="numeric" autocomplete="off" maxlength="8"></label>
+  <div class="btns"><button class="btn primary" id="pin-go">Unlock</button><button class="btn" id="pin-cancel">Cancel</button></div>
+  <p class="msg" id="pin-msg"></p>
+</div>
 
 <script>
 const M = /*MANIFEST*/null;
@@ -443,8 +456,9 @@ function onKey(e) {
   const typing = e.target.closest?.('input');
   // O on a keyboard, or the Menu button on a TV remote.
   const open = ((e.key === 'o' || e.key === 'O') && !typing && !e.ctrlKey && !e.altKey && !e.metaKey) || e.key === 'ContextMenu' || e.key === 'F1';
-  if (open) { e.preventDefault(); toggle(); }
-  else if ((e.key === 'q' || e.key === 'Q') && !typing && !M.web && !e.ctrlKey && !e.altKey && !e.metaKey) call('exit_player'); // Q quits the player
+  if (open) { e.preventDefault(); openOrClose(); }
+  // Q quits the player, unless a PIN locks the options; then Close player is behind the PIN too.
+  else if ((e.key === 'q' || e.key === 'Q') && !typing && !M.web && !M.pin && !e.ctrlKey && !e.altKey && !e.metaKey) call('exit_player');
   else if (document.body.classList.contains('panel-open') && e.key.startsWith('Arrow')
     && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || !(typing || e.target.closest?.('[role=tab]')))) {
     // TV remotes have arrows, not Tab: move between the open tab and its controls in order. Up and
@@ -462,7 +476,7 @@ function onKey(e) {
 }
 addEventListener('keydown', onKey);
 // Android passes the remote's Menu and Back here (see MainActivity.kt). Back only closes the panel.
-window.kestrelRemote = (key) => (key === 'menu' || document.body.classList.contains('panel-open')) && toggle();
+window.kestrelRemote = (key) => !$('pin').hidden ? closePin() : (key === 'menu' || document.body.classList.contains('panel-open')) && openOrClose();
 // Web links play in frames. A frame that takes the keyboard would swallow O and the remote's Menu
 // button, so link frames never keep focus. (Web pages on player boxes keep it; see above.)
 addEventListener('blur', () => setTimeout(() => {
@@ -472,7 +486,7 @@ addEventListener('blur', () => setTimeout(() => {
   }
 }, 0));
 addEventListener('pointerdown', touch);
-addEventListener('contextmenu', (e) => { e.preventDefault(); if (e.button >= 0) toggle(); }); // keyboard Menu was already handled by keydown
+addEventListener('contextmenu', (e) => { e.preventDefault(); if (e.button >= 0) openOrClose(); }); // keyboard Menu was already handled by keydown
 
 function touch() {
   clearTimeout(idle);
@@ -520,6 +534,7 @@ async function refresh() {
   try { info = await call('info'); } catch (e) { $('status-msg').textContent = String(e); return; }
   const m = info.manifest;
   M.host = m.host;
+  M.pin = m.pin;
   if (tab === 'hub') fillHub();
   $('p-host').textContent = m.host;
   $('hub-token-note').textContent = info.hasToken ? 'A player token is saved. Leave the field blank to keep it.' : 'No player token is loaded. Enter a token and choose Save and connect.';
@@ -625,6 +640,60 @@ $('autostart').addEventListener('change', async (e) => {
   catch (err) { $('actions-msg').textContent = String(err); $('actions-msg').className = 'msg bad'; }
 });
 panel.addEventListener('click', (e) => { const b = e.target.closest('[data-do]'); if (b) run(b.dataset.do, b); });
+
+// ---------- options PIN, set in Kestrel Admin ----------
+let pinIdle = 0;
+async function openOrClose() {
+  if (document.body.classList.contains('panel-open')) return toggle(false);
+  if (!$('pin').hidden) return closePin();
+  try { M.pin = (await call('info')).manifest.pin; } catch {}
+  if (!M.pin) return toggle(true);
+  hideLink();
+  $('pin').hidden = false;
+  document.body.classList.add('pin-open');
+  $('pin-input').value = ''; $('pin-msg').textContent = '';
+  $('pin-input').focus();
+  clearTimeout(pinIdle); pinIdle = setTimeout(closePin, 60000);
+}
+function closePin() {
+  clearTimeout(pinIdle);
+  $('pin').hidden = true;
+  document.body.classList.remove('pin-open');
+  $('pin-input').value = '';
+  document.activeElement?.blur();
+  if (document.body.classList.contains('panel-open')) return;
+  if (M.kind === 'page') stage.querySelector('iframe')?.focus();
+  const it = M.kind === 'playlist' && ITEMS[i];
+  if (!M.alert && it?.kind === 'link' && /^https?:\/\//i.test(String(it.data?.url))) linkWindow(String(it.data.url)).catch(() => {});
+}
+// The web player has no app to check the PIN, so the hub checks it.
+async function webUnlock(pin) {
+  const r = await fetch(M.unlock, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }), cache: 'no-store' });
+  if (r.ok) return true;
+  if (r.status === 403) return false;
+  throw (await r.json().catch(() => ({}))).error || "Can't reach the hub to check the PIN.";
+}
+async function unlock() {
+  const pin = $('pin-input').value;
+  try {
+    if (!(T ? await T.invoke('unlock_options', { pin }) : await webUnlock(pin))) {
+      $('pin-input').value = '';
+      $('pin-msg').textContent = 'Wrong PIN.'; $('pin-msg').className = 'msg bad';
+      return;
+    }
+    closePin();
+    toggle(true);
+  } catch (e) { $('pin-msg').textContent = String(e); $('pin-msg').className = 'msg bad'; }
+}
+$('pin-go').addEventListener('click', unlock);
+$('pin-cancel').addEventListener('click', closePin);
+// The PIN field keeps its keys: Enter unlocks, Escape cancels, nothing else reaches the panel shortcuts.
+$('pin-input').addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') unlock();
+  if (e.key === 'Escape') closePin();
+  clearTimeout(pinIdle); pinIdle = setTimeout(closePin, 60000);
+});
 for (const [input, action] of [['wifi-pass', 'join'], ['hub-token', 'save-hub'], ['hub-url', 'save-hub']])
   $(input).addEventListener('keydown', (e) => e.key === 'Enter' && run(action));
 </script>

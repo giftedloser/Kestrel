@@ -732,9 +732,46 @@ impl Hub {
     }
 
     /// A fingerprint of everything that should reload a web player when it changes.
-    fn web_sig(state: &Value, host: &str, rid: &Option<String>) -> String {
+    /// Setting or removing the options PIN counts too, so the screen picks it up.
+    fn web_sig(&self, state: &Value, host: &str, rid: &Option<String>) -> String {
         let p = &state["players"][host];
-        sha256(json!([rid, merged(&p["settings"]), alert_for(state, host)["id"], p["reload"]]).to_string().as_bytes())[..16].to_string()
+        let pin = &self.config()["options_pin"]["sha256"];
+        sha256(json!([rid, merged(&p["settings"]), alert_for(state, host)["id"], p["reload"], pin]).to_string().as_bytes())[..16].to_string()
+    }
+
+    // ---------- options panel PIN ----------
+    //
+    // hub.json "options_pin": { "salt", "sha256" } where sha256 is of "<salt>:<pin>". Players get it at
+    // check-in and check a PIN locally, so the lock works while the hub is down. The web player asks the
+    // hub instead, at /p/<code>/unlock, with the same lockout as passwords.
+
+    /// Sets the PIN for every screen's options panel, or removes it with an empty PIN.
+    fn set_options_pin(&self, pin: &str) -> Res<Value> {
+        let pin = pin.trim();
+        if (!pin.is_empty() && !(4..=8).contains(&pin.len())) || !pin.chars().all(|c| c.is_ascii_digit()) {
+            return Err("Use 4 to 8 digits for the PIN, so it can be typed on a TV remote.".into());
+        }
+        let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cfg = self.config();
+        if pin.is_empty() {
+            cfg.as_object_mut().ok_or("hub.json isn't an object")?.remove("options_pin");
+        } else {
+            let salt = random_hex(16);
+            cfg["options_pin"] = json!({ "salt": salt, "sha256": sha256(format!("{salt}:{pin}").as_bytes()) });
+        }
+        atomic_json(&self.data.join("hub.json"), &cfg)?;
+        log(&self.data, if pin.is_empty() { "options PIN removed" } else { "options PIN set" });
+        Ok(json!({ "ok": true }))
+    }
+
+    fn options_pin(&self) -> Value {
+        let pin = self.config()["options_pin"].clone();
+        if pin["salt"].is_string() && pin["sha256"].is_string() { pin } else { Value::Null }
+    }
+
+    fn options_pin_ok(&self, pin: &str) -> bool {
+        let stored = self.options_pin();
+        stored.is_object() && same(&sha256(format!("{}:{pin}", s(&stored["salt"])).as_bytes()), &s(&stored["sha256"]))
     }
 
     /// A web player counts as a check-in, so it shows up as online in the admin app.
@@ -818,6 +855,22 @@ impl Hub {
             }
             return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Set-Cookie", format!("kestrel_session=; {}; Max-Age=0", self.cookie_flags()))] });
         }
+        // The web player's options PIN, checked here so the browser never holds its hash.
+        if !get && path.starts_with("/p/") && path.ends_with("/unlock") {
+            let code = &path[3..path.len() - "/unlock".len()];
+            if self.web_screen(&self.load(), code).is_none() { return Some(not_found()) }
+            let mut buf = Vec::new();
+            let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut buf);
+            let pin = s(&serde_json::from_slice::<Value>(&buf).unwrap_or(json!({}))["pin"]);
+            if self.locked_out(&ip) {
+                return Some(Reply { status: 429, ctype: "application/json", body: br#"{"error":"Too many wrong PINs. Wait 5 minutes and try again."}"#.to_vec(), headers: vec![] });
+            }
+            if !self.options_pin().is_object() || self.options_pin_ok(&pin) {
+                return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Cache-Control", "no-store".into())] });
+            }
+            self.failed(&ip);
+            return Some(Reply { status: 403, ctype: "application/json", body: br#"{"error":"Wrong PIN."}"#.to_vec(), headers: vec![] });
+        }
         if !(get && path.starts_with("/p/")) {
             return None;
         }
@@ -841,7 +894,8 @@ impl Hub {
                     "version": "web", "alert": alert_for(&state, &host), "web": true,
                     "base": format!("/p/{code}/r/{}/", rid.clone().unwrap_or_default()),
                     "poll": format!("/p/{code}/m"),
-                    "sig": Self::web_sig(&state, &host, &rid),
+                    "sig": self.web_sig(&state, &host, &rid),
+                    "pin": self.options_pin().is_object(), "unlock": format!("/p/{code}/unlock"),
                 });
                 Some(html(STAGE.replace("/*MANIFEST*/null", &m.to_string().replace("</", "<\\/"))))
             }
@@ -851,7 +905,7 @@ impl Hub {
                 }));
                 self.web_checkin(&host, &rid, ip, overridden);
                 let state = self.load();
-                Some(Reply { status: 200, ctype: "application/json", body: json!({ "sig": Self::web_sig(&state, &host, &rid), "alert": alert_for(&state, &host) }).to_string().into_bytes(), headers: vec![("Cache-Control", "no-store".into())] })
+                Some(Reply { status: 200, ctype: "application/json", body: json!({ "sig": self.web_sig(&state, &host, &rid), "alert": alert_for(&state, &host) }).to_string().into_bytes(), headers: vec![("Cache-Control", "no-store".into())] })
             }
             [_, "r", release, file] => {
                 let p = &state["players"][&host];
@@ -1184,7 +1238,7 @@ impl Hub {
         players.sort_by_key(|p| s(&p["host"]));
         let ca = s(&self.config()["ca"]);
         let fingerprint = if ca.is_empty() { None } else { fs::read(&ca).ok().and_then(|pem| fingerprint(&pem).ok()) };
-        json!({ "players": players, "content": names, "now": t, "alert": state["alert"], "https": self.tls, "fingerprint": fingerprint })
+        json!({ "players": players, "content": names, "now": t, "alert": state["alert"], "https": self.tls, "fingerprint": fingerprint, "options_pin": self.options_pin().is_object() })
     }
 
     fn checkin(&self, b: &Value, ip: String) -> Res<Value> {
@@ -1214,12 +1268,16 @@ impl Hub {
             "schedule": p["schedule"].as_array().into_iter().flatten().map(|r| json!({ "days": r["days"], "start": r["start"], "end": r["end"], "release": r["release"] })).collect::<Vec<_>>(),
             "shot": p["shot_request"].as_i64().unwrap_or(0),
             "alert": alert,
+            "options_pin": self.options_pin(),
         });
         self.save_soon(&state)?;
         Ok(reply)
     }
 
     fn admin_post(&self, path: &str, b: &Value) -> Res<Value> {
+        if path == "/api/options-pin" {
+            return self.set_options_pin(&s(&b["pin"]));
+        }
         if let Some(op) = path.strip_prefix("/api/player-token/") {
             return self.set_player_token(op, &s(&b["host"]));
         }
@@ -1511,8 +1569,8 @@ impl Hub {
                 if !admin {
                     return unauthorized;
                 }
-                const ACTIONS: [&str; 15] = [
-                    "/api/alert", "/api/alert/clear", "/api/webcode", "/api/player-token/revoke", "/api/player-token/allow",
+                const ACTIONS: [&str; 16] = [
+                    "/api/alert", "/api/alert/clear", "/api/webcode", "/api/player-token/revoke", "/api/player-token/allow", "/api/options-pin",
                     "/api/push", "/api/rollback", "/api/reload", "/api/forget", "/api/add", "/api/edit", "/api/screenshot",
                     "/api/content/put", "/api/content/delete", "/api/content/remove-file",
                 ];

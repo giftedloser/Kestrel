@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { allowPlayer, connect, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, revokePlayer, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type SetupResult } from "./hub";
+import { allowPlayer, connect, setOptionsPin, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, revokePlayer, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type SetupResult } from "./hub";
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
@@ -371,6 +371,40 @@ function ScreenTokens({ hub, refresh }: { hub: HubState; refresh: () => Promise<
   );
 }
 
+/** A PIN for the options panel on every screen, so a passer-by with the remote can't repoint a screen. */
+function OptionsPin({ hub, refresh }: { hub: HubState; refresh: () => Promise<void> }) {
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async (value: string) => {
+    if (value && !/^\d{4,8}$/.test(value)) return setError("Use 4 to 8 digits, so it can be typed on a TV remote.");
+    setBusy(true);
+    setError("");
+    setSaved("");
+    try {
+      await setOptionsPin(value);
+      await refresh();
+      setPin("");
+      setSaved(value ? "PIN set. Screens ask for it from their next check-in." : "PIN removed.");
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="field">
+      <span>Screen options PIN <em>{hub.options_pin ? "set" : "off"}</em></span>
+      <div className="copy-row">
+        <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin} placeholder={hub.options_pin ? "New PIN" : "4 to 8 digits"} onChange={(e) => { setPin(e.target.value); setError(""); setSaved(""); }} />
+        <button type="button" className="btn sm" disabled={busy || !pin} onClick={() => save(pin)}>{hub.options_pin ? "Change" : "Set PIN"}</button>
+        {hub.options_pin && <ConfirmButton className="btn sm" label="Remove" confirm="Click again to remove" disabled={busy} onConfirm={() => save("")} />}
+      </div>
+      <p className="hint">Screens ask for this PIN before opening their options panel, where the hub connection can be changed. They check it themselves, so it holds while the hub is down.</p>
+      {saved && <p className="hint">{saved}</p>}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub: HubState; refresh: () => Promise<void>; onClose: () => void; onSignOut: () => void }) {
   const [theme, setTheme] = useState<Theme>((saved("kestrel-theme") as Theme) || "system");
   return (
@@ -392,6 +426,7 @@ function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub:
         ) : null}
         <PlayerToken />
         <ScreenTokens hub={hub} refresh={refresh} />
+        <OptionsPin hub={hub} refresh={refresh} />
         <p className="hint">Kestrel {version}</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>

@@ -32,7 +32,7 @@ export type Player = {
 export type Level = "info" | "warning" | "emergency";
 export type Alert = { id: string; title: string; text: string; level: Level; group: string; at: number };
 /** https is false for a hub on plain HTTP. fingerprint identifies the CA the hub made for its own certificate. */
-export type HubState = { players: Player[]; content: string[]; now: number; alert?: Alert | null; https?: boolean; fingerprint?: string | null };
+export type HubState = { players: Player[]; content: string[]; now: number; alert?: Alert | null; https?: boolean; fingerprint?: string | null; options_pin?: boolean };
 /** A built-in message slide, stored in a playlist as a small .slide JSON file. */
 export type Slide = { title: string; text: string; background: string; color: string; align: "center" | "left"; clock: boolean; logo?: string; backgroundImage?: string };
 /** playlist.json: play order and per-item seconds. Items it doesn't list play after, in filename order. */
@@ -100,6 +100,8 @@ export const editScreen = (host: string, fields: { label?: string; location?: st
 export const playerToken = () => call<{ token: string | null }>("api", { path: "/api/token" }).then((r) => r.token);
 /** Replaces the player token. Every screen needs the new one. */
 export const replaceToken = () => post<{ token: string }>("/api/token", {}).then((r) => r.token);
+/** Sets the PIN that every screen's options panel asks for, or removes it with "". */
+export const setOptionsPin = (pin: string) => post("/api/options-pin", { pin });
 /** Revoke a screen: its own token stops working and the shared token can't pair it again. */
 export const revokePlayer = (host: string) => post("/api/player-token/revoke", { host });
 /** Let a revoked screen pair again with the shared token. */

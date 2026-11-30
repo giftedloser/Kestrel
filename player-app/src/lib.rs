@@ -420,6 +420,8 @@ pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String>
         changed = true;
     }
     state["alert"] = want["alert"].clone();
+    // The options panel PIN from Kestrel Admin, kept so the lock holds while the hub is unreachable.
+    state["options_pin"] = if want["options_pin"].is_object() { want["options_pin"].clone() } else { Value::Null };
     let first_run = state.get("reload").is_none();
     let reload = want["reload"].as_i64().unwrap_or(0);
     if !first_run && state["reload"].as_i64() != Some(reload) {
@@ -674,6 +676,7 @@ pub fn manifest(home: &Path, host: &str) -> Value {
         "slots": state["schedule"].as_array().map_or(0, Vec::len),
         "scheduled": rid.is_some() && rid.as_deref() != state["release"].as_str(),
         "version": VERSION,
+        "pin": state["options_pin"].is_object(),
         "pages": PAGE_PORT.get().map(|p| format!("http://127.0.0.1:{p}/")),
         // The running app already knows; tests and first start read the settings.
         "setup": SHARED.get().map_or_else(|| Config::load(home).is_err(), |sh| sh.cfg.lock().unwrap().is_none()),
@@ -797,6 +800,7 @@ pub struct Shared {
     wake: Mutex<mpsc::Sender<()>>,
     link_request: Mutex<u64>,
     settings_save: Mutex<()>,
+    pin_failures: Mutex<(u32, Option<Instant>)>, // wrong options PINs in a row, and when the last one was
 }
 
 // The commands below shell out (reg, netsh, nmcli) or call the hub. They're async so they run off
@@ -905,6 +909,28 @@ fn set_local(shared: tauri::State<'_, Arc<Shared>>, window: tauri::WebviewWindow
     }
     let _ = shared.wake.lock().unwrap().send(()); // tell the hub about the override right away
     window.eval("location.reload()").map_err(|e| e.to_string())
+}
+
+/// Opens the options panel when a PIN is set in Kestrel Admin. Checked here, against the salted hash the hub
+/// sent, so the lock holds while the hub is down. Five wrong PINs lock it for a minute.
+#[tauri::command]
+fn unlock_options(shared: tauri::State<'_, Arc<Shared>>, pin: String) -> Result<bool, String> {
+    check_options_pin(&shared, &pin)
+}
+
+fn check_options_pin(shared: &Shared, pin: &str) -> Result<bool, String> {
+    use sha2::Digest;
+    let stored = read_json(&shared.home.join("state.json"))["options_pin"].clone();
+    if !stored.is_object() { return Ok(true) }
+    let mut failures = shared.pin_failures.lock().unwrap();
+    if failures.0 >= 5 && failures.1.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+        return Err("Too many wrong PINs. Wait a minute and try again.".into());
+    }
+    let hash: String = sha2::Sha256::digest(format!("{}:{}", stored["salt"].as_str().unwrap_or(""), pin.trim())).iter().map(|b| format!("{b:02x}")).collect();
+    let expected = stored["sha256"].as_str().unwrap_or("");
+    let ok = hash.len() == expected.len() && hash.bytes().zip(expected.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0;
+    *failures = if ok { (0, None) } else { (if failures.0 >= 5 { 1 } else { failures.0 + 1 }, Some(Instant::now())) };
+    Ok(ok)
 }
 
 #[tauri::command]
@@ -1235,7 +1261,7 @@ fn open_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![info, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect, show_link, hide_link])
+        .invoke_handler(tauri::generate_handler![info, unlock_options, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect, show_link, hide_link])
         .register_uri_scheme_protocol("kestrel", move |_ctx, req| {
             let (status, ctype, body) = match SHARED.get() {
                 Some(sh) => {
@@ -1270,7 +1296,7 @@ pub fn run() {
                 cfg: Mutex::new(cfg.ok().map(Arc::new)),
                 wake: Mutex::new(wake),
                 link_request: Mutex::new(0),
-                settings_save: Mutex::new(()),
+                settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
             });
             let _ = SHARED.set(shared.clone());
             let _ = serve_pages(home.clone(), shared.host.clone());
@@ -1385,6 +1411,30 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
 ";
 
     #[test]
+    fn options_pin_is_checked_locally_and_locks_after_five_tries() {
+        use sha2::Digest;
+        let home = std::env::temp_dir().join(format!("kestrel-pin-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let (wake, _receiver) = mpsc::channel();
+        let shared = Shared {
+            home: home.clone(), host: "lobby".into(), cfg: Mutex::new(None),
+            status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
+            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
+        };
+        assert!(check_options_pin(&shared, "").unwrap(), "no PIN set: the panel opens");
+        // What the hub sends at check-in: sha256 of "<salt>:<pin>".
+        let hash: String = sha2::Sha256::digest(b"0a1b:2468").iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(home.join("state.json"), json!({ "options_pin": { "salt": "0a1b", "sha256": hash } }).to_string()).unwrap();
+        assert!(manifest(&home, "lobby")["pin"].as_bool().unwrap(), "the stage knows to ask");
+        assert!(check_options_pin(&shared, "2468").unwrap());
+        for _ in 0..5 { assert!(!check_options_pin(&shared, "1111").unwrap()); }
+        assert!(check_options_pin(&shared, "2468").is_err(), "five wrong PINs lock it, even for the right one");
+        shared.pin_failures.lock().unwrap().1 = Some(Instant::now() - Duration::from_secs(61));
+        assert!(check_options_pin(&shared, "2468").unwrap(), "a minute later the right PIN works");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn own_token_comes_first_and_a_new_shared_token_pairs_again() {
         let home = std::env::temp_dir().join(format!("kestrel-own-token-{}", std::process::id()));
         fs::create_dir_all(&home).unwrap();
@@ -1392,7 +1442,7 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         let shared = Shared {
             home: home.clone(), host: "lobby".into(), cfg: Mutex::new(None),
             status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
-            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()),
+            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
         };
         save_connection_settings(&shared, "http://127.0.0.1:9".into(), "shared-token".into(), String::new(), Some("lobby".into())).unwrap();
         assert!(!Config::load(&home).unwrap().own_token);
@@ -1440,7 +1490,7 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         let shared = Shared {
             home: home.clone(), host: "startup-name".into(), cfg: Mutex::new(None),
             status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
-            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()),
+            wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
         };
         save_connection_settings(&shared, "http://127.0.0.1:8443/".into(), "saved-token".into(), String::new(), Some("saved-name".into())).unwrap();
         let loaded = Config::load(&home).unwrap();

@@ -12,6 +12,7 @@ const R = (c: string) => `${c.replace("/", "_")}-4f1c09ab22de`;
 const hub: HubState = {
   now: now(),
   https: true,
+  options_pin: false,
   fingerprint: "7A3F9C0E52B1D84466A0C2F19E7B3D5508C4A1E6F2B9D0377C5E8A41B6F02D93",
   content: ["staff-board", "blue-spruce/specials", "lobby/welcome", "sunrise-cafe/breakfast", "sunrise-cafe/dinner", "harbor-grill/drinks", "harbor-grill/lunch"],
   players: [
