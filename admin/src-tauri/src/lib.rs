@@ -59,6 +59,10 @@ async fn hub_ca(url: &str, ca: &str) -> Result<Option<Vec<u8>>, String> {
         return Err("This hub has no certificate of its own to check. Use its certificate file instead.".into());
     }
     let pem = res.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    // Exactly one certificate, so nothing unchecked can ride along with the one that matches.
+    let certs = openssl::x509::X509::stack_from_pem(&pem).map_err(|e| format!("The hub's certificate isn't valid: {e}"))?;
+    let [cert] = certs.as_slice() else { return Err("The hub sent more than its certificate.".into()) };
+    let pem = cert.to_pem().map_err(|e| e.to_string())?;
     if !hub::fingerprint(&pem)?.starts_with(&expected) {
         return Err("The hub's certificate doesn't match that fingerprint. Check the fingerprint in Settings on the hub PC.".into());
     }

@@ -102,14 +102,27 @@ pub fn as_fingerprint(value: &str) -> Option<String> {
     ((32..=64).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_uppercase())
 }
 
-/// The SHA-256 fingerprint of the first certificate in a PEM file, as uppercase hex.
-pub fn pem_fingerprint(pem: &[u8]) -> Option<String> {
+/// The DER bytes of a PEM file that holds exactly one certificate and nothing else that could be trusted.
+fn single_cert_der(pem: &[u8]) -> Option<Vec<u8>> {
     use base64::Engine;
-    use sha2::Digest;
     let text = std::str::from_utf8(pem).ok()?;
+    if text.matches("-----BEGIN").count() != 1 { return None }
     let body = text.split("-----BEGIN CERTIFICATE-----").nth(1)?.split("-----END CERTIFICATE-----").next()?;
-    let der = base64::engine::general_purpose::STANDARD.decode(body.chars().filter(|c| !c.is_whitespace()).collect::<String>()).ok()?;
-    Some(sha2::Sha256::digest(&der).iter().map(|b| format!("{b:02X}")).collect())
+    base64::engine::general_purpose::STANDARD.decode(body.chars().filter(|c| !c.is_whitespace()).collect::<String>()).ok()
+}
+
+/// The SHA-256 fingerprint of a PEM file's one certificate, as uppercase hex. None for anything else.
+pub fn pem_fingerprint(pem: &[u8]) -> Option<String> {
+    use sha2::Digest;
+    Some(sha2::Sha256::digest(single_cert_der(pem)?).iter().map(|b| format!("{b:02X}")).collect())
+}
+
+/// A certificate's DER bytes as PEM, so only the checked certificate is ever saved or trusted.
+fn der_to_pem(der: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n")).into_bytes()
 }
 
 /// The CA certificate this screen trusts for its hub. A file path is read as it is. A fingerprint fetches
@@ -133,6 +146,8 @@ fn ca_pem(home: &Path, server: &str, ca: &str) -> Result<Vec<u8>, String> {
     if !matches(&pem) {
         return Err("The hub's certificate doesn't match that fingerprint. Check it in Kestrel Admin, under Settings.".into());
     }
+    // Only the one certificate that was checked, re-encoded, never anything else the reply carried.
+    let pem = der_to_pem(&single_cert_der(&pem).ok_or("The hub sent more than its certificate.")?);
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     write_saved_settings(&saved, &String::from_utf8_lossy(&pem)).map_err(|e| e.to_string())?;
     Ok(pem)
@@ -1344,6 +1359,10 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         // openssl x509 -noout -fingerprint -sha256 gives E7:0C:DB:24:... for TEST_CA.
         let full = "E70CDB24FA03089F351F0B71899AC0E0326098940AAD607930C759232FA944EC";
         assert_eq!(pem_fingerprint(TEST_CA.as_bytes()).as_deref(), Some(full));
+        assert_eq!(der_to_pem(&single_cert_der(TEST_CA.as_bytes()).unwrap()), TEST_CA.as_bytes(), "re-encoding keeps the certificate");
+        // The checked CA followed by anything else to trust is refused, so nothing can ride along with it.
+        assert_eq!(pem_fingerprint(format!("{TEST_CA}{TEST_CA}").as_bytes()), None);
+        assert_eq!(pem_fingerprint(format!("{TEST_CA}-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n").as_bytes()), None);
         for typed in ["E7:0C:DB:24:FA:03:08:9F:35:1F:0B:71:89:9A:C0:E0", "sha256:e70cdb24 fa03089f 351f0b71 899ac0e0", full] {
             assert!(full.starts_with(&as_fingerprint(typed).unwrap()), "{typed}");
         }
