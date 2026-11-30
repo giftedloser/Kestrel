@@ -1436,6 +1436,11 @@ pub fn write_config(data: &Path, password: &str, token: &str, port: u16, cert: &
     atomic_json(&data.join("hub.json"), &cfg)
 }
 
+/// Saves hub.json as given, for setup's changes to an existing hub.
+pub fn save_config(data: &Path, cfg: &Value) -> Res<()> {
+    atomic_json(&data.join("hub.json"), cfg)
+}
+
 /// Runs the hub until the process ends. KESTREL_PASSWORD, KESTREL_TOKEN, and KESTREL_PORT override hub.json.
 pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
     let cfg: Value = fs::read_to_string(data.join("hub.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));

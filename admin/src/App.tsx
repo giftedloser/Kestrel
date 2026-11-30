@@ -137,6 +137,7 @@ function SetupHub({ onClose, onConnected }: { onClose: () => void; onConnected: 
           <span>Data folder</span>
           <input value={data} onChange={(e) => { setData(e.target.value); setError(""); }} spellCheck={false} />
         </label>
+        {!existing && <p className="hint">Use a new or empty folder. Setup installs the hub in Program Files, runs it as the Local Service account, and limits this folder to administrators and the hub.</p>}
         {existing ? (
           <p className="notice">This folder already has a hub, on port {existing}. Update it to this version of Kestrel. Its password, player token, screens, and content stay as they are.</p>
         ) : (<>

@@ -1,6 +1,6 @@
 //! Kestrel admin: a desktop client for the hub's admin API.
 //! HTTP goes through Rust so the hub's self-signed certificate and basic auth stay out of the webview.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Mutex;
 
 pub mod hub;
@@ -103,8 +103,104 @@ fn valid_hub_folder(path: &std::path::Path) -> bool {
     path.is_absolute() && std::path::absolute(path).is_ok_and(|full| full.components().any(|c| matches!(c, std::path::Component::Normal(_))))
 }
 
+/// Where setup installs the hub program: under Program Files, which only administrators can change.
+fn install_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into())).join("Kestrel")
+}
+
+/// A PowerShell single-quoted literal. PowerShell also ends a single-quoted string at the curly
+/// quotes U+2018 to U+201B, so those are doubled too.
+fn ps_literal(value: &str) -> String {
+    let mut out = String::from("'");
+    for c in value.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') { out.push(c); }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// A script for `powershell -EncodedCommand`: base64 of its UTF-16LE text. The elevated setup runs from
+/// this, never from a script file another account could swap before it runs.
+fn encoded_command(script: &str) -> String {
+    use base64::Engine;
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The elevated half of hub setup. It installs the hub into Program Files, limits the data folder to
+/// Administrators (full control) and LocalService (modify, which the hub needs for its state, uploads,
+/// screenshots and log), and runs the hub at startup as LocalService. Older hubs ran from the data
+/// folder; those copies are removed.
+fn setup_script(data: &std::path::Path, exe: &std::path::Path, dir: &std::path::Path, port: u16, info: &Value) -> String {
+    let arguments = format!("--hub {}", windows_argument(&data.to_string_lossy()));
+    format!(
+        r#"$data = {data}
+$dir = {dir}
+$hub = Join-Path $dir 'kestrel-hub.exe'
+$failure = Join-Path $dir 'setup-error.txt'
+& schtasks.exe /End /TN 'Kestrel Hub' *> $null
+try {{
+  $ErrorActionPreference = 'Stop'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  Remove-Item -LiteralPath $failure -Force -ErrorAction SilentlyContinue
+  Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue }} | Where-Object Name -eq 'kestrel-hub' | Stop-Process -Force
+  Start-Sleep -Seconds 1
+  Copy-Item -LiteralPath {exe} -Destination $hub -Force
+  foreach ($old in 'kestrel-hub.exe', 'setup-hub.ps1') {{ Remove-Item -LiteralPath (Join-Path $data $old) -Force -ErrorAction SilentlyContinue }}
+  $admins = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+  $service = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-19'
+  $acl = New-Object System.Security.AccessControl.DirectorySecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.SetOwner($admins)
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($service, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  Set-Acl -LiteralPath $data -AclObject $acl
+  if (Get-ChildItem -LiteralPath $data -Force | Select-Object -First 1) {{
+    & icacls.exe (Join-Path $data '*') /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    & icacls.exe (Join-Path $data '*') /reset /T /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) {{ throw "Couldn't reset the permissions inside $data." }}
+  }}
+  [IO.File]::WriteAllText((Join-Path $dir 'hub-info.json'), {info})
+  $account = $service.Translate([System.Security.Principal.NTAccount]).Value
+  $a = New-ScheduledTaskAction -Execute $hub -Argument {arguments}
+  $t = New-ScheduledTaskTrigger -AtStartup
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+  $p = New-ScheduledTaskPrincipal -UserId $account -LogonType ServiceAccount -RunLevel Limited
+  Register-ScheduledTask -TaskName 'Kestrel Hub' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null
+  Get-NetFirewallRule -DisplayName 'Kestrel Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  New-NetFirewallRule -DisplayName 'Kestrel Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} | Out-Null
+  Start-ScheduledTask -TaskName 'Kestrel Hub'
+}} catch {{
+  try {{ [IO.File]::WriteAllText($failure, ($_ | Out-String)) }} catch {{}}
+  exit 2
+}}
+exit 0
+"#,
+        data = ps_literal(&data.to_string_lossy()),
+        dir = ps_literal(&dir.to_string_lossy()),
+        exe = ps_literal(&exe.to_string_lossy()),
+        info = ps_literal(&info.to_string()),
+        arguments = ps_literal(&arguments),
+    )
+}
+
+/// Copies a certificate or key from elsewhere on the PC into the data folder's tls folder, since the hub's
+/// account can only read its own folder. Returns the path the hub should use.
+fn tls_into_data(data: &std::path::Path, from: &str, name: &str) -> Result<String, String> {
+    let from = std::path::Path::new(from.trim());
+    let tls = data.join("tls");
+    if from.parent() == Some(tls.as_path()) {
+        return Ok(from.display().to_string());
+    }
+    std::fs::create_dir_all(&tls).map_err(|e| format!("Can't create {}: {e}", tls.display()))?;
+    let to = tls.join(name);
+    std::fs::copy(from, &to).map_err(|e| format!("Can't copy {}: {e}", from.display()))?;
+    Ok(to.display().to_string())
+}
+
 /// Makes this PC the hub: saves hub.json in the data folder, then (after one Windows permission
-/// prompt) copies this program there and registers a startup task that runs it as `--hub` in the
+/// prompt) installs this program as the hub and registers a startup task that runs it as `--hub` in the
 /// background, restarting it if it ever stops. Opens the port in Windows Firewall.
 #[tauri::command]
 async fn setup_hub(data: String, password: String, token: String, port: u16, cert: String, key: String, update: Option<bool>) -> Result<String, String> {
@@ -112,19 +208,43 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     if cfg!(windows) && !valid_hub_folder(&data) {
         return Err("Choose a full folder below the drive root, like D:\\Kestrel.".into());
     }
+    let update = update.unwrap_or(false);
     // Updating keeps hub.json (password, token, port, certificate) and only installs this version.
-    let (port, cert) = if update.unwrap_or(false) {
-        let cfg = existing(&data).ok_or("There's no hub in that folder to update.")?;
-        (cfg["port"].as_u64().map_or(8443, |p| p as u16), cfg["cert"].as_str().unwrap_or("").to_string())
+    let (port, scheme) = if update {
+        let found = existing(&data).ok_or("There's no hub in that folder to update.")?;
+        (found["port"].as_u64().map_or(8443, |p| p as u16), found["scheme"].as_str().unwrap_or("http").to_string())
     } else {
-        (port, cert)
+        (port, if cert.trim().is_empty() { "http" } else { "https" }.to_string())
     };
     if !cfg!(windows) {
         return Err("On Linux, run kestrel-admin --hub <data folder> as a service instead.".into());
     }
-    if !update.unwrap_or(false) {
-        if data.join("hub.json").try_exists().map_err(|e| format!("Can't check the hub configuration: {e}"))? {
+    if update {
+        // A hub from 1.1.3 or earlier, whose folder this account can still read: its certificate may be
+        // anywhere on the PC, and the hub's new account can only read the data folder.
+        if let Some(mut cfg) = existing(&data).and_then(|found| found.get("config").cloned()) {
+            let (cert, key) = (cfg["cert"].as_str().unwrap_or("").to_string(), cfg["key"].as_str().unwrap_or("").to_string());
+            if !cert.is_empty() && !key.is_empty() {
+                cfg["cert"] = json!(tls_into_data(&data, &cert, "hub.pem")?);
+                cfg["key"] = json!(tls_into_data(&data, &key, "hub.key")?);
+                hub::save_config(&data, &cfg)?;
+            }
+        }
+    } else {
+        let configured = match data.join("hub.json").try_exists() {
+            Ok(found) => found,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => true,
+            Err(e) => return Err(format!("Can't check the hub configuration: {e}")),
+        };
+        if configured {
             return Err("This folder already has a hub configuration. Update the existing hub instead of setting it up again.".into());
+        }
+        // Setup limits the folder to administrators and the hub, so it must not hold anything else.
+        match std::fs::read_dir(&data).map(|mut entries| entries.next().is_some()) {
+            Ok(true) => return Err("Choose a new or empty folder. Setup limits the data folder to administrators and the hub.".into()),
+            Ok(false) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Can't use {}: {e}", data.display())),
         }
         if password.chars().count() < 8 {
             return Err("Use an admin password of at least 8 characters.".into());
@@ -138,44 +258,35 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
         if cert.trim().is_empty() != key.trim().is_empty() {
             return Err("For HTTPS, choose both the certificate file and its key file.".into());
         }
-        hub::write_config(&data, &password, &token, port, cert.trim(), key.trim())?;
+        std::fs::create_dir_all(&data).map_err(|e| format!("Can't create {}: {e}", data.display()))?;
+        let (cert, key) = if cert.trim().is_empty() {
+            (String::new(), String::new())
+        } else {
+            (tls_into_data(&data, &cert, "hub.pem")?, tls_into_data(&data, &key, "hub.key")?)
+        };
+        hub::write_config(&data, &password, &token, port, &cert, &key)?;
     }
 
-    let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let hub_exe = data.join("kestrel-hub.exe");
-    let script = format!(
-        "try {{ schtasks /End /TN 'Kestrel Hub' *> $null }} catch {{}}\n\
-         Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue }} | Where-Object Name -eq 'kestrel-hub' | Stop-Process -Force\n\
-         $ErrorActionPreference = 'Stop'\n\
-         Start-Sleep -Seconds 1\n\
-         Copy-Item -LiteralPath '{exe}' -Destination '{hub}' -Force\n\
-         $a = New-ScheduledTaskAction -Execute '{hub}' -Argument '{arguments}'\n\
-         $t = New-ScheduledTaskTrigger -AtStartup\n\
-         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)\n\
-         Register-ScheduledTask -TaskName 'Kestrel Hub' -Action $a -Trigger $t -Settings $s -User 'SYSTEM' -RunLevel Highest -Force | Out-Null\n\
-         Get-NetFirewallRule -DisplayName 'Kestrel Hub' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n\
-         New-NetFirewallRule -DisplayName 'Kestrel Hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} | Out-Null\n\
-         Start-ScheduledTask -TaskName 'Kestrel Hub'\n",
-        exe = q(&exe),
-        hub = q(&hub_exe),
-        arguments = format!("--hub {}", windows_argument(&data.to_string_lossy())).replace('\'', "''"),
-    );
-    let ps1 = data.join("setup-hub.ps1");
-    std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
+    let dir = install_dir();
+    let info = json!({ "data": data.display().to_string(), "port": port, "scheme": scheme });
     let elevate = format!(
-        "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"'",
-        q(&ps1)
+        "try {{ $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}'; exit $p.ExitCode }} catch {{ exit 1223 }}",
+        encoded_command(&setup_script(&data, &exe, &dir, port, &info))
     );
-    let ran = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("powershell").args(["-NoProfile", "-Command", &elevate]).status())
+    let ran = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &elevate]).status())
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    if !ran.success() {
-        return Err("Windows didn't allow the setup. Choose Yes on the permission prompt and try again.".into());
+    match ran.code() {
+        Some(0) => {}
+        Some(1223) => return Err("Windows didn't allow the setup. Choose Yes on the permission prompt and try again.".into()),
+        _ => {
+            let why = std::fs::read_to_string(dir.join("setup-error.txt")).unwrap_or_default();
+            return Err(format!("Setup couldn't finish. {}", why.lines().find(|l| !l.trim().is_empty()).unwrap_or("Run it again, and approve the Windows prompt.").trim()));
+        }
     }
     // Wait for this version of the hub to answer. Something else on the port means the hub couldn't start.
-    let scheme = if cert.trim().is_empty() { "http" } else { "https" };
     let client = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(std::time::Duration::from_secs(3)).build().map_err(|e| e.to_string())?;
     let mut other = None;
     for _ in 0..30 {
@@ -190,8 +301,20 @@ async fn setup_hub(data: String, password: String, token: String, port: u16, cer
     }
     Err(match other {
         Some(name) => format!("Another program ({name}) is using port {port}, so the hub can't start. Stop it, or remove it from Task Scheduler, then run setup again."),
-        None => format!("The hub was set up but isn't answering on port {port} yet. Check {} for errors.", data.join("hub.log").display()),
+        None => format!("The hub was set up but isn't answering on port {port} yet. Check {} for errors, as an administrator.", data.join("hub.log").display()),
     })
+}
+
+/// What setup recorded about the hub on this PC in the install folder: its data folder, port and scheme.
+/// It holds nothing secret, so the admin app can read it after the data folder is locked.
+fn hub_info() -> Option<Value> {
+    let text = std::fs::read_to_string(install_dir().join("hub-info.json")).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+fn same_folder(a: &str, b: &std::path::Path) -> bool {
+    let norm = |p: &str| p.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    norm(a) == norm(&b.to_string_lossy())
 }
 
 /// The name of the program listening on a port, for setup's error message.
@@ -201,10 +324,18 @@ fn port_owner(port: u16) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "unknown".into())
 }
 
-/// hub.json in a data folder, if a hub has been set up there.
+/// The hub set up in a data folder, if any: its port and scheme, plus hub.json as "config" when this
+/// account can still read it (hubs set up by 1.1.3 or earlier, before the folder was locked).
 fn existing(data: &std::path::Path) -> Option<Value> {
-    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(data.join("hub.json")).ok()?).ok()?;
-    cfg["token_sha256"].is_string().then_some(cfg)
+    match std::fs::read_to_string(data.join("hub.json")) {
+        Ok(text) => {
+            let cfg: Value = serde_json::from_str(&text).ok()?;
+            let scheme = if cfg["cert"].as_str().unwrap_or("").is_empty() { "http" } else { "https" };
+            cfg["token_sha256"].is_string().then(|| json!({ "port": cfg["port"].as_u64().unwrap_or(8443), "scheme": scheme, "config": cfg }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => hub_info().filter(|info| same_folder(info["data"].as_str().unwrap_or(""), data)),
+        Err(_) => None,
+    }
 }
 
 /// The port of the hub already set up in this folder, so setup can offer to update it instead.
@@ -325,6 +456,41 @@ mod setup_tests {
             assert!(output.status.success());
             assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), serde_json::json!(["--hub",path]));
         }
+    }
+
+    #[test]
+    fn fresh_setup_refuses_a_folder_with_other_files() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let data = std::env::temp_dir().join(format!("kestrel-busy-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("notes.txt"), b"someone else's file").unwrap();
+        let result = tauri::async_runtime::block_on(setup_hub(
+            data.to_string_lossy().into_owned(), "new-password".into(), "new-player-token".into(),
+            8443, String::new(), String::new(), Some(false),
+        ));
+        let untouched = !data.join("hub.json").exists();
+        std::fs::remove_dir_all(&data).unwrap();
+        assert!(result.unwrap_err().contains("new or empty folder"));
+        assert!(untouched);
+    }
+
+    #[test]
+    fn encoded_setup_values_reach_powershell_as_data() {
+        let value = "C:\\Team's ‘display’ ‚folder‛ $env:TEMP; `whoami` (x)";
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded_command(&format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output {}", ps_literal(value)))])
+            .output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), value);
+    }
+
+    #[test]
+    fn setup_script_installs_to_program_files_and_runs_as_local_service() {
+        let script = setup_script(std::path::Path::new(r"D:\Kestrel"), std::path::Path::new(r"C:\Apps\kestrel-admin.exe"), &install_dir(), 8443, &json!({}));
+        assert!(install_dir().ends_with("Kestrel") && install_dir().starts_with(std::env::var("ProgramFiles").unwrap()));
+        assert!(script.contains("'S-1-5-19'") && script.contains("-LogonType ServiceAccount") && script.contains("-RunLevel Limited"));
+        assert!(!script.contains("SYSTEM") && !script.contains("Highest") && !script.contains("-File"));
+        assert!(script.contains("SetAccessRuleProtection($true, $false)"));
     }
 
     #[test]
