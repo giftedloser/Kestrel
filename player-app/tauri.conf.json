@@ -24,7 +24,7 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "LoserLabs LLC",
+    "publisher": "Marshall Jarvis (giftedloser)",
     "shortDescription": "Kestrel screen player",
     "resources": {
       "../LICENSE": "LICENSE.txt",
