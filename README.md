@@ -116,6 +116,18 @@ To run the hub on a Linux server, build the admin app there and run `kestrel-adm
 
 See [CHANGELOG.md](CHANGELOG.md) for what's new in each release.
 
+## Security
+
+Kestrel was audited and hardened in November 2026:
+
+1. The hub runs as a low-privilege service from Program Files, and its data folder is locked to Administrators and that service.
+2. New hubs use HTTPS with their own certificate. Screens trust it by fingerprint. Plain HTTP is an explicit choice with a warning.
+3. Each screen gets its own revocable token, and the admin password is stored with Argon2id.
+4. The hub's firewall rule only allows the local subnet on private and domain networks.
+5. An optional PIN locks the options panel on each screen.
+
+Dependencies are audited weekly. Report a vulnerability privately through **Security → Report a vulnerability**.
+
 ## License
 
 Kestrel is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for the copyright notice. Third-party components keep their own licenses, listed in the notices that ship with each installer.
