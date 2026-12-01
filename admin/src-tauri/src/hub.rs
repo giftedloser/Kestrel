@@ -1093,7 +1093,7 @@ impl Hub {
                 let meta: Vec<fs::Metadata> = files.iter().filter_map(|(_, p)| p.metadata().ok()).collect();
                 let modified = meta.iter().filter_map(|m| m.modified().ok()?.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).fold(0.0, f64::max);
                 let mut users = used.get(&name).cloned().unwrap_or(json!([]));
-                users.as_array_mut().unwrap().sort_by_key(|v| s(v));
+                users.as_array_mut().unwrap().sort_by_key(s);
                 json!({
                     "name": name,
                     "kind": if d.join("index.html").is_file() { "page" } else { "playlist" },

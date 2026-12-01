@@ -328,7 +328,7 @@ fn prune(home: &Path, keep: &[String]) {
         .filter(|e| e.path().is_dir() && valid_release(&e.file_name().to_string_lossy()) && !keep.iter().any(|k| e.file_name() == k.as_str()))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    old.sort_by(|a, b| b.0.cmp(&a.0));
+    old.sort_by_key(|e| std::cmp::Reverse(e.0));
     for (_, path) in old.into_iter().skip(KEEP - 1) {
         let _ = fs::remove_dir_all(path);
     }
