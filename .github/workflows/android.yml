@@ -11,6 +11,9 @@ on:
   push:
     paths:
       - "player-app/**"
+      - "licenses/**"
+      - "LICENSE"
+      - "NOTICE"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
@@ -48,6 +51,9 @@ jobs:
         with:
           workspaces: player-app
 
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.3 --locked
+
       - name: Generate the Android project
         working-directory: player-app
         run: |
@@ -56,6 +62,11 @@ jobs:
           npm ci
           npx tauri android init --ci
           python3 android/patch.py
+
+      - name: Regenerate the third-party notices
+        run: |
+          (cd admin && npm ci)
+          pwsh ./licenses/notices.ps1
 
       - name: Unpack the signing key
         id: key
@@ -81,6 +92,11 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           npx tauri android build --ci --apk --target aarch64 armv7
+          for apk in $(find gen/android/app/build/outputs/apk -name '*.apk'); do
+            for name in LICENSE.txt NOTICE.txt THIRD-PARTY-NOTICES.txt; do
+              unzip -l "$apk" | grep -q "assets/$name\$" || { echo "$apk is missing $name"; exit 1; }
+            done
+          done
 
       - uses: actions/upload-artifact@v4
         if: steps.key.outputs.ready == 'true'

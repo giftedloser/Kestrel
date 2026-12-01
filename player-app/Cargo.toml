@@ -4,6 +4,7 @@ version = "1.2.0"
 description = "Kestrel player"
 authors = ["Kestrel"]
 edition = "2021"
+license = "Apache-2.0"
 
 [lib]
 name = "kestrel_player"

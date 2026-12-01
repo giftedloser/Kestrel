@@ -26,6 +26,11 @@
     ],
     "publisher": "LoserLabs LLC",
     "shortDescription": "Kestrel screen player",
+    "resources": {
+      "../LICENSE": "LICENSE.txt",
+      "../NOTICE": "NOTICE.txt",
+      "notices/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"

@@ -48,20 +48,38 @@ jobs:
       - name: Player integration checks
         working-directory: player-app
         run: cargo test --locked
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.3 --locked
+      - name: Regenerate the third-party notices
+        shell: pwsh
+        run: |
+          Push-Location player-app; npm ci; Pop-Location
+          ./licenses/notices.ps1
       - name: Build the admin installer
         working-directory: admin
         run: npx tauri build --ci --bundles nsis
       - name: Build the player installer
         working-directory: player-app
+        run: npx tauri build --ci --bundles nsis
+      - name: Check the installers carry the license files
+        shell: pwsh
         run: |
-          npm ci
-          npx tauri build --ci --bundles nsis
+          foreach ($exe in Get-ChildItem admin/src-tauri/target/release/bundle/nsis/*.exe, player-app/target/release/bundle/nsis/*.exe) {
+            $list = & 7z l $exe.FullName
+            foreach ($name in 'LICENSE.txt', 'NOTICE.txt', 'THIRD-PARTY-NOTICES.txt') {
+              if (-not ($list -match "\b$([regex]::Escape($name))$")) { throw "$($exe.Name) is missing $name" }
+            }
+          }
       - name: Package the Raspberry Pi setup kit
         shell: pwsh
         run: |
           $releaseVersion = (Get-Content player-app/package.json -Raw | ConvertFrom-Json).version
-          git archive --format=zip --output="$env:RUNNER_TEMP/Kestrel-Raspberry-Pi-$releaseVersion.zip" HEAD setup-pi.sh player player-app
+          $kit = "$env:RUNNER_TEMP/Kestrel-Raspberry-Pi-$releaseVersion.zip"
+          git archive --format=zip --output="$kit" HEAD setup-pi.sh LICENSE NOTICE player player-app
           if ($LASTEXITCODE -ne 0) { throw "Pi kit packaging failed" }
+          # Replace the committed notices with the ones just generated.
+          & 7z a -tzip $kit player-app/notices/THIRD-PARTY-NOTICES.txt
+          if ($LASTEXITCODE -ne 0) { throw "Adding the notices to the Pi kit failed" }
       - uses: actions/upload-artifact@v4
         with:
           name: kestrel-windows-release

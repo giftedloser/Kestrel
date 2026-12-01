@@ -18,6 +18,9 @@ app_bin="$here/../player-app/target/release/kestrel-player"
 # App files, owned by the desktop user so the player can write releases.
 install -d -o "$user" -g "$user" "$home" "$home/releases"
 install -m 755 -o "$user" -g "$user" "$app_bin" "$home/"
+# License, copyright notice and third-party notices.
+install -d -m 755 "$home/licenses"
+install -m 644 "$here/../LICENSE" "$here/../NOTICE" "$here/../player-app/notices/THIRD-PARTY-NOTICES.txt" "$home/licenses/"
 cat > "$home/kiosk.sh" <<EOF
 #!/bin/bash
 # Keeps the Kestrel player on screen; relaunches it if it ever exits.
