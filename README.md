@@ -1,6 +1,12 @@
 <a href="https://loserlabs.dev/kestrel"><img src=".github/header.png" width="100%" alt="Kestrel: signage on your own hardware. Rust, TypeScript, Tauri. Windows, Android, Raspberry Pi." /></a>
 
-<p align="center"><b>Stable</b>, maintained when I have time · <a href="https://github.com/giftedloser/kestrel/releases">Download</a> · <a href="https://loserlabs.dev/kestrel">loserlabs.dev/kestrel</a> · <a href="LICENSE">Apache 2.0</a></p>
+<p align="center">
+  <img alt="Status: stable" src="https://img.shields.io/badge/status-stable-EA3012?style=flat-square&labelColor=0A0B0D">
+  <a href="https://github.com/giftedloser/Kestrel/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/giftedloser/Kestrel?style=flat-square&label=release&color=EA3012&labelColor=0A0B0D"></a>
+  <img alt="Platform: Windows | Android | Pi" src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20%7C%20Pi-EA3012?style=flat-square&labelColor=0A0B0D">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-EA3012?style=flat-square&labelColor=0A0B0D"></a>
+  <a href="https://loserlabs.dev/kestrel"><img alt="loserlabs.dev/kestrel" src="https://img.shields.io/badge/site-loserlabs.dev%2Fkestrel-EA3012?style=flat-square&labelColor=0A0B0D"></a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screens-dark.jpg">
