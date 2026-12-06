@@ -1,4 +1,4 @@
-Status: Maintained when I have time. Side project, no support promised.
+Status: Stable. Maintained when I have time, no support promised.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
@@ -55,7 +55,7 @@ That's it. The [user guide](docs/Kestrel%20User%20Guide.pdf) covers the rest, fr
 
 ## Installers
 
-Installers aren't published here. They're available on request, or you can build them from source below. A release contains:
+Installers are on the [Releases page](https://github.com/giftedloser/kestrel/releases), or you can build them from source below. A release contains:
 
 | File | What it's for |
 | --- | --- |

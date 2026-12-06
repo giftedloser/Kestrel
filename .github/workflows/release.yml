@@ -49,7 +49,7 @@ jobs:
         working-directory: player-app
         run: cargo test --locked
       - name: Install cargo-about
-        run: cargo install cargo-about --version 0.9.3 --locked
+        run: cargo install cargo-about --version 0.9.3 --locked --features cli
       - name: Regenerate the third-party notices
         shell: pwsh
         run: |
