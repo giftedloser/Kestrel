@@ -286,6 +286,9 @@ fn lock_new_folder(data: &std::path::Path) -> Result<(), String> {
     if !out.status.success() {
         return Err(format!("Can't limit access to {}: {}", data.display(), String::from_utf8_lossy(&out.stdout).trim()));
     }
+    // A folder made by an elevated process carries explicit entries from the process token, which
+    // /inheritance:r leaves in place. Drop SYSTEM and the broad groups so only the three grants above remain.
+    let _ = quiet("icacls").arg(data).args(["/remove:g", "*S-1-5-18", "*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11", "/Q"]).output();
     let _ = quiet("icacls").arg(data).args(["/setowner", &format!("*{ADMINISTRATORS_SID}"), "/Q"]).output();
     // Read back: whatever happened above, the owner is this account or Administrators.
     let (_, owner) = user_and_owner(data)?;

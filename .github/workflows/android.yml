@@ -52,7 +52,7 @@ jobs:
           workspaces: player-app
 
       - name: Install cargo-about
-        run: cargo install cargo-about --version 0.9.3 --locked
+        run: cargo install cargo-about --version 0.9.3 --locked --features cli
 
       - name: Generate the Android project
         working-directory: player-app
