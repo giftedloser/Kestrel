@@ -451,7 +451,7 @@ nav.tabs button[aria-current="page"]::after { background: var(--accent); }
 .alert-banner.warning .btn:hover:not(:disabled) { color: var(--notice); background: #201e1d; }
 .alert-banner.info, .alert-sample.info { background: #201e1d; color: #f3f2f2; border-bottom: 1px solid #f3f2f2; }
 .alert-banner.info .btn:hover:not(:disabled) { color: #201e1d; background: #f3f2f2; }
-.alert-sample { aspect-ratio: 16 / 9; display: grid; align-content: center; justify-items: start; gap: var(--space-2); padding: var(--space-6); text-align: left; }
+.alert-sample { aspect-ratio: 16 / 9; width: 100%; min-width: 0; overflow-wrap: anywhere; display: grid; align-content: center; justify-items: start; gap: var(--space-2); padding: var(--space-6); text-align: left; }
 .alert-sample .tag { font: 600 11px/14px var(--mono); letter-spacing: 0.08em; }
 .alert-sample b { font-size: 22px; line-height: 1.05; font-weight: 800; letter-spacing: -0.02em; }
 .alert-sample span:last-child:not(.tag) { font-size: 12px; line-height: 17px; max-width: 36ch; }
@@ -506,6 +506,22 @@ nav.tabs button[aria-current="page"]::after { background: var(--accent); }
 
 /* Details open as a slide-over sheet on narrow windows. */
 .sheet-close, .sheet-backdrop { display: none; }
+@media (min-width: 720px) and (max-height: 820px) {
+  .modal:has(.alert-sample) { width: min(840px, calc(100vw - var(--space-8))); }
+  .modal-body:has(.alert-sample) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modal-body:has(.alert-sample) > :is(p, .modal-actions) { grid-column: 1 / -1; }
+  .alert-sample { grid-area: 2 / 2 / span 4; align-self: center; padding: var(--space-4); }
+}
+
+@media (max-height: 600px) {
+  .modal { max-height: calc(100vh - 16px); }
+  .modal:not(.wide, :has(.alert-sample)) { width: min(560px, calc(100vw - var(--space-8))); }
+  .modal-head { padding-block: var(--space-2); }
+  .modal-body { gap: var(--space-2); padding-top: var(--space-2); }
+  .modal-body .field { gap: var(--space-1); }
+  .modal-actions { margin-top: 0; padding-block: var(--space-2); }
+}
+
 @media (max-width: 960px) {
   .app { padding: var(--space-4); }
   .bar { padding: 0 var(--space-4); }
