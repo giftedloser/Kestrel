@@ -7,7 +7,7 @@ Windows release
 - Kestrel Admin shows the message preview beside the form in shorter windows, keeping the target screens and confirmation button visible together.
 - Long headlines and details wrap inside the preview.
 - Hub setup uses less vertical space so the setup button fits at 720 × 480.
-- Kestrel Player for Windows is rebuilt at the same version. Playback behavior is unchanged.
+- Both Windows apps update serde_json to 1.0.157 to address three dependency advisories.
 
 ## 1.2.0 (2026-11-30)
 
