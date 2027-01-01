@@ -41,7 +41,7 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
