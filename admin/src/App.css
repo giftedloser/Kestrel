@@ -35,6 +35,8 @@
 html, body { margin: 0; min-height: 100%; background: var(--bg); }
 html { overflow-y: auto; scrollbar-gutter: stable; scrollbar-color: var(--rule) transparent; }
 html:has(.connect) { scrollbar-gutter: auto; }
+/* A dialog dims the page but not the space kept for the scrollbar, so that darkens with it. */
+html:has(.modal[open]) { background: color-mix(in srgb, rgb(13 14 17) 62%, var(--bg)); }
 body { color: var(--ink); font: 500 15px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
 h1, h2, p, dl, dd, ol, ul { margin: 0; padding: 0; }
 ol, ul { list-style: none; }
@@ -140,7 +142,7 @@ input.find:focus-visible { outline: none; border-color: var(--blue); }
 .notch { position: absolute; z-index: 2; top: 0; display: flex; flex-wrap: wrap; gap: 4px 22px; padding: 12px 20px 13px; background: var(--bg); font-weight: 700; letter-spacing: -0.01em; }
 .notch.left { left: 0; padding-left: var(--side); } .notch.right { right: 0; padding-right: var(--side); justify-content: flex-end; }
 .notch button:hover:not(:disabled) { color: var(--blue); } .notch button:disabled { color: var(--muted); }
-.room-day { margin-top: 0; }
+.room-day { overflow-x: clip; margin-top: 0; }
 .room-day .strands { min-height: 0; padding: 74px 0 0; --gutter: 0px; }
 .room-day .strand { height: 120px; padding: 0; } .room-day .strand-day { height: 90px; }
 .room-day .print, .room-day .coming { height: 90px; } .room-day .now-line { left: 0; right: 0; }
