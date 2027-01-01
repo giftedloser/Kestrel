@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (2026-12-31)
+## 1.3.0 (2027-01-01)
 
 Windows release. Kestrel has a new look, and the hub, Kestrel Admin and the Windows player were checked from end to end.
 
