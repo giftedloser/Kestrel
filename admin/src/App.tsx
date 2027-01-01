@@ -6,7 +6,7 @@ import { Screens } from "./Screens";
 import { Places, type View } from "./Foot";
 import { Stock } from "./picture";
 import { useFont, useWidth, widthOf } from "./type";
-import { ConfirmButton, CopyButton, Modal, Seg } from "./ui";
+import { Mark, ConfirmButton, CopyButton, Modal, Seg } from "./ui";
 import { version } from "../package.json";
 import "./App.css";
 
@@ -415,7 +415,7 @@ function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub:
         <PlayerToken />
         <ScreenTokens hub={hub} refresh={refresh} />
         <OptionsPin hub={hub} refresh={refresh} />
-        <p className="hint">Kestrel {version}</p>
+        <p className="hint made"><Mark />Kestrel {version}</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
           <button type="button" className="btn primary" onClick={onClose}>Done</button>

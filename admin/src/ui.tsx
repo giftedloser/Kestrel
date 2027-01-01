@@ -234,3 +234,8 @@ export function PageGlyph() {
     </svg>
   );
 }
+
+/** The K from the app icon: fourteen lines. */
+export const Mark = () => (
+  <svg className="mark" viewBox="33 21 198 192" fill="currentColor" aria-hidden><path d="M33 21h58v10h-58zM155 21h68v10h-68zM33 35h58v10h-58zM145 35h67v10h-67zM33 49h58v10h-58zM135 49h65v10h-65zM33 63h58v10h-58zM125 63h63v10h-63zM33 77h58v10h-58zM115 77h61v10h-61zM33 91h58v10h-58zM105 91h59v10h-59zM33 105h58v10h-58zM95 105h59v10h-59zM33 119h131v10h-131zM33 133h143v10h-143zM33 147h67v10h-67zM115 147h70v10h-70zM33 161h58v10h-58zM127 161h70v10h-70zM33 175h58v10h-58zM138 175h70v10h-70zM33 189h58v10h-58zM147 189h73v10h-73zM33 203h58v10h-58zM158 203h73v10h-73z"/></svg>
+);

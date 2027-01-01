@@ -43,6 +43,9 @@ button:disabled { cursor: default; }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
 [tabindex="-1"]:focus { outline: none; }
 
+.made { display: flex; align-items: center; gap: 12px; }
+.mark { height: 34px; color: var(--blue); }
+
 /* ---------- the field ---------- */
 .relief { position: relative; }
 .relief > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }

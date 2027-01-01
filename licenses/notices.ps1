@@ -12,8 +12,8 @@ $checker = 'license-checker-rseidelsohn@5.0.1'
 
 $apps = @(
     # Fonts lists the license files (in licenses/fonts) of fonts kept in the app's own source.
-    @{ Name = 'Kestrel Admin'; Crate = 'admin/src-tauri'; Npm = 'admin'; Out = 'admin/src-tauri/notices'; Fonts = @('Archivo-OFL.txt', 'JetBrainsMono-OFL.txt') },
-    @{ Name = 'Kestrel Player'; Crate = 'player-app'; Npm = 'player-app'; Out = 'player-app/notices'; Fonts = @() }
+    @{ Name = 'Kestrel Admin'; Crate = 'admin/src-tauri'; Npm = 'admin'; Out = 'admin/src-tauri/notices'; Fonts = @('SchibstedGrotesk-OFL.txt') },
+    @{ Name = 'Kestrel Player'; Crate = 'player-app'; Npm = 'player-app'; Out = 'player-app/notices'; Fonts = @('SchibstedGrotesk-OFL.txt') }
 )
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "kestrel-notices-$PID"
