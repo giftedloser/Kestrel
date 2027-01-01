@@ -79,6 +79,7 @@ async function webCall<T>(cmd: string, args: Record<string, unknown>): Promise<T
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   if (inTauri) return invoke<T>(cmd, args);
   if (isWeb) return webCall<T>(cmd, args);
+  if (!import.meta.env.DEV) throw "Kestrel Admin didn't start correctly."; // also keeps the made-up data out of real builds
   return (await import("./demo")).demo<T>(cmd, args);
 }
 
@@ -93,7 +94,7 @@ export const signOut = () => (isWeb ? fetch("/api/logout", { method: "POST", hea
 export const webCode = (host: string, reset = false) => post<{ code: string }>("/api/webcode", { host, reset }).then((r) => r.code);
 export const state = () => call<HubState>("api", { path: "/api/state" });
 export const act = (action: Action, host: string, content?: string) => post(`/api/${action}`, { host, content });
-export const addScreen = (host: string, label: string, location: string) => post("/api/add", { host, label, location });
+export const addScreen = (host: string, label: string, location: string, group: string) => post("/api/add", { host, label, location, group });
 export const editScreen = (host: string, fields: { label?: string; location?: string; group?: string; settings?: Settings; schedule?: Slot[] }) =>
   post("/api/edit", { host, ...fields });
 /** The player token screens connect with, or null if this hub only kept its hash. */
@@ -179,10 +180,9 @@ export function releasePreview(name: string, file: string, url: Promise<string>)
     url.then(URL.revokeObjectURL, () => {});
   }
 }
-const DEMO_PAGE = "data:text/html," + encodeURIComponent('<body style="margin:0;display:grid;place-items:center;height:100vh;background:#201e1d;color:#f3f2f2;font:800 120px system-ui">Web page</body>');
 /** Request a current key each time, including after edits or hub restarts. */
 export async function pageUrl(name: string) {
-  if (!inTauri && !isWeb) return DEMO_PAGE;
+  if (import.meta.env.DEV && !inTauri) return (await import("./demo")).demoPage(name);
   const { key } = await call<{ key: string }>("api", { path: "/api/preview-key" });
   const at = `/${key}/${encodeURIComponent(name)}/index.html`;
   const url = inTauri ? (navigator.userAgent.includes("Windows") ? "http://kestrel-preview.localhost" : "kestrel-preview://localhost") + at : `/preview${at}`;

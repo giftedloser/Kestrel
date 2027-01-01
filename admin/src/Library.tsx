@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { blankSlide, ItemThumb, LinkEditor, SlideEditor } from "./Editors";
 import {
-  act, deleteContent, demoParam, forgetPreviews, jsonUpload, library, putContent, readFiles, readJson, removeFile, uploadId,
+  act, deleteContent, demoParam, forgetPreviews, jsonUpload, putContent, readFiles, readJson, removeFile, uploadId,
   type HubState, type Item, type PlaylistPlan, type Slide, type Upload,
 } from "./hub";
-import { ago, ConfirmButton, ContextMenu, isVideo, Modal, PageGlyph, PagePreview, Seg, SheetClose, size, Thumb, type MenuAt, type Say } from "./ui";
+import { Foot } from "./Foot";
+import { count } from "./Now";
+import { coverFile, title } from "./picture";
+import { Field } from "./relief";
+import { Stage } from "./Stage";
+import { useWidth } from "./type";
+import { ago, ConfirmButton, ContextMenu, each, isVideo, Modal, PagePreview, Seg, size, Thumb, type MenuAt, type Say } from "./ui";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$/;
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml,video/mp4,video/webm,application/pdf,.pdf,.html,.htm,.css,.js,.json,.woff,.woff2,.ttf,.otf";
@@ -91,7 +97,7 @@ function NewContent({ onClose, onNext, onDone, say, dropped, names }: { onClose:
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const n = name.trim().replace(/^\/+|\/+$/g, "");
-    if (!NAME.test(n)) return setError("Name it like venue/item, for example harbor-grill/lunch. Letters, numbers, dots, dashes, and underscores only.");
+    if (!NAME.test(n)) return setError("Name it like folder/name, for example lobby/hello. Letters, numbers, dots, dashes, and underscores only.");
     if (names.includes(n)) return setError(`${n} already exists. Pick a different name or replace it from its details.`);
     if (kind !== "files") return onNext(n, kind);
     if (!picked) return setError("Choose the files or folder to upload.");
@@ -119,7 +125,7 @@ function NewContent({ onClose, onNext, onDone, say, dropped, names }: { onClose:
         </p>
         <label className="field">
           <span>Name</span>
-          <input value={name} onChange={(e) => { setName(e.target.value); setError(""); }} placeholder="harbor-grill/lunch" autoFocus spellCheck={false} />
+          <input value={name} onChange={(e) => { setName(e.target.value); setError(""); }} placeholder="lobby/hello" autoFocus spellCheck={false} />
         </label>
         {kind === "files" && (
           <div className="field">
@@ -172,7 +178,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
     setRows(next);
   };
 
-  async function save(extra: Upload[] = [], order = rows, message = "Playlist order and timing saved. Push it to screens to show the change.") {
+  async function save(extra: Upload[] = [], order = rows, message = "Playlist order and timing saved. Send it to screens to show the change.") {
     setBusy("Saving…");
     try {
       const plan: PlaylistPlan = { items: order.map((r) => (r.seconds ? { file: r.file, seconds: r.seconds } : { file: r.file })) };
@@ -262,7 +268,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
             <button className="btn" onClick={() => setAdding("link")}>Add link</button>
           </div>
           <p className="hint">Drag files onto the list to add them.</p>
-          <button className="btn primary" disabled={saved === null || !dirty || badSeconds} onClick={() => save().catch((e) => say(String(e), true))}>Save order and timing</button>
+          <button className="btn primary own" disabled={saved === null || !dirty || badSeconds} onClick={() => save().catch((e) => say(String(e), true))}>Save order and timing</button>
         </>
       )}
       {editing && (
@@ -270,21 +276,21 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
           await putContent(item.name, [...files, jsonUpload(editing.file, slide)], false);
           forgetPreviews(item.name);
           setEditing(null);
-          say("Slide saved. Push it to screens to show the change.");
+          say("Slide saved. Send it to screens to show the change.");
           reload();
         }} />
       )}
       {adding === "slide" && (
         <SlideEditor name={item.name} onClose={() => setAdding(null)} onSave={async (slide, files) => {
           const file = `slide-${stamp()}.slide`;
-          await save([...files, jsonUpload(file, slide)], [...rows, { file }], "Slide added. Push it to screens to show it.");
+          await save([...files, jsonUpload(file, slide)], [...rows, { file }], "Slide added. Send it to screens to show it.");
           setAdding(null);
         }} />
       )}
       {adding === "link" && (
         <LinkEditor onClose={() => setAdding(null)} onSave={async (url) => {
           const file = `link-${stamp()}.link`;
-          await save([jsonUpload(file, { url })], [...rows, { file, seconds: 30 }], "Link added. Push it to screens to show it.");
+          await save([jsonUpload(file, { url })], [...rows, { file, seconds: 30 }], "Link added. Send it to screens to show it.");
           setAdding(null);
         }} />
       )}
@@ -327,7 +333,7 @@ function Preview({ item, onClose }: { item: Item; onClose: () => void }) {
         ) : n > 1 && (
           <div className="preview-bar">
             <button className="btn sm" onClick={() => step(-1)}>Previous</button>
-            <span className="mono meta">{i + 1} of {n} · {file}</span>
+            <span className="mono meta">{i + 1} of {n}, {file}</span>
             <button className="btn sm" onClick={() => step(1)}>Next</button>
           </div>
         )}
@@ -336,17 +342,25 @@ function Preview({ item, onClose }: { item: Item; onClose: () => void }) {
   );
 }
 
-function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose, onPreview }: { item: Item; hub: HubState; reload: () => void; say: Say; onDeleted: () => void; open: boolean; onClose: () => void; onPreview: () => void }) {
+/** What an item looks like: a page running, or the first thing in its playlist. */
+function Cover({ item }: { item: Item }) {
+  const file = coverFile(item) ?? item.media[0];
+  return item.kind === "playlist" && file ? <ItemThumb name={item.name} file={file} /> : <PagePreview name={item.name} card />;
+}
+
+/** One library item with the whole window. */
+function ItemRoom({ item, hub, reload, say, onDeleted, onClose, onPreview }: { item: Item; hub: HubState; reload: () => void; say: Say; onDeleted: () => void; onClose: () => void; onPreview: () => void }) {
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState("");
   const names = (hosts: string[]) => hosts.map((h) => hub.players.find((p) => p.host === h)?.label || h).join(", ");
+  const read = title(item.name, hub.content);
 
   async function upload(list: File[], folder: boolean, replace: boolean) {
     setBusy(replace ? "Replacing…" : "Uploading…");
     try {
       await putContent(item.name, await prepareFiles(list, folder, replace ? undefined : item.kind), replace);
       forgetPreviews(item.name);
-      say(`${replace ? "Replaced" : "Updated"} ${item.name}. Push it to screens to show the change.`);
+      say(`${replace ? "Replaced" : "Updated"} ${read}. Send it to its screens to show the change.`);
       reload();
     } catch (e) {
       say(String(e), true);
@@ -355,57 +369,49 @@ function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose, onPrevie
   }
 
   async function push() {
+    setBusy("Sending…");
     try {
       await act("push", target, item.name);
-      say(`Pushed ${item.name} to ${names([target])}.`);
+      say(`Sent ${read} to ${names([target])}. It changes within 30 seconds.`);
       setTarget("");
     } catch (e) {
       say(String(e), true);
     }
+    setBusy("");
   }
 
   async function pushToUsers() {
+    setBusy("Sending…");
     try {
-      for (const h of item.used_by) await act("push", h, item.name);
-      say(`Pushed the latest ${item.name} to ${names(item.used_by)}.`);
+      await each(item.used_by, (h) => names([h]), (h) => act("push", h, item.name));
+      say(`Sent the latest ${read} to ${names(item.used_by)}.`);
     } catch (e) {
       say(String(e), true);
     }
+    setBusy("");
   }
 
+  const on = item.used_by.length;
   return (
-    <aside className={`detail ${open ? "open" : ""}`} aria-label={`${item.name} details`}>
-      <SheetClose onClose={onClose} />
-      <div className="detail-head">
-        <div className="detail-title">
-          <h2>{item.name}</h2>
-          <button className="link" onClick={onPreview}>Preview</button>
-        </div>
-        <p className="copy-sm muted">{kindLabel(item)}, {size(item.bytes)}</p>
+    <main className="room">
+      <Stage name={read} kind="of-library" left={<button onClick={onClose}>All of the library</button>} right={<button onClick={onPreview}>Play it</button>}><Cover item={item} /></Stage>
+      <div className="room-say">
+        <p className="say">
+          {on ? <>On {on > 3 ? `${count(on)} screens` : item.used_by.map((h, i) => <span key={h}>{i > 0 && (i === on - 1 ? " and " : ", ")}<b>{names([h])}</b></span>)}. Show it on </> : <>Not on any screen. Show it on </>}
+          <select className="word" aria-label="Show it on" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="" disabled>{hub.players.length ? (on ? "another" : "one") : "no screens yet"}</option>
+            {hub.players.map((p) => <option key={p.host} value={p.host}>{p.label || p.host}</option>)}
+          </select>{" "}
+          {target && <button className="btn primary go" disabled={!!busy} onClick={push}>{busy || "Show it"}</button>}
+        </p>
+        <p className="aside">
+          {kindLabel(item)}, {size(item.bytes)}, changed {item.modified ? ago(Date.now() / 1000 - item.modified) : "at an unknown time"}. {on > 0 && <button className="link" disabled={!!busy} onClick={pushToUsers}>Send the latest files to {on === 1 ? "its screen" : `its ${on} screens`}</button>}
+        </p>
       </div>
-      <dl className="facts">
-        <dt>Updated</dt>
-        <dd>{item.modified ? ago(Date.now() / 1000 - item.modified) : "Unknown"}</dd>
-        <dt>On screens</dt>
-        <dd>{item.used_by.length ? names(item.used_by) : "None"}</dd>
-      </dl>
 
-      <section className="group" aria-label="Push">
-        <label className="field">
-          <span>Push to a screen</span>
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="" disabled>Choose a screen</option>
-            {hub.players.map((p) => (
-              <option key={p.host} value={p.host}>{p.label || p.host}{p.content === item.name ? " (showing this)" : ""}</option>
-            ))}
-          </select>
-        </label>
-        <button className="btn primary" disabled={!target} onClick={push}>Push to screen</button>
-        {item.used_by.length > 0 && <button className="btn" onClick={pushToUsers}>Push latest to its {item.used_by.length === 1 ? "screen" : `${item.used_by.length} screens`}</button>}
-      </section>
-
-      <section className="group" aria-label="Items">
-        <h3>{item.kind === "playlist" ? "Playlist" : "Files"}</h3>
+      <section className="part" aria-label="Items">
+        <div className="part-head"><h2>{item.kind === "playlist" ? "Playlist" : "Files"}</h2><p>{item.kind === "playlist" ? "Plays top to bottom. Send it to its screens after you change it." : "Send it to its screens after you change it."}</p></div>
+        <div className="part-body">
         {item.kind === "playlist" ? (
           <PlaylistEditor item={item} say={say} reload={reload} />
         ) : busy ? (
@@ -421,15 +427,18 @@ function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose, onPrevie
             <p className="hint">Adding keeps what's there and overwrites files with the same name. Replacing starts fresh.</p>
           </>
         )}
+        </div>
       </section>
 
-      <div className="group quiet">
+      <section className="part" aria-label="Delete">
+        <div className="part-head"><h2>Delete</h2><p>This can't be undone.</p></div>
+        <div className="part-body"><div>
         <ConfirmButton
-          className="btn ghost danger"
+          className="btn danger"
           label={item.used_by.length ? "Can't delete while it's on a screen" : "Delete from library"}
           confirm="Click again to delete"
           disabled={item.used_by.length > 0}
-          title={item.used_by.length ? `Push other content to ${names(item.used_by)} first.` : ""}
+          title={item.used_by.length ? `Show something else on ${names(item.used_by)} first.` : ""}
           onConfirm={async () => {
             try {
               await deleteContent(item.name);
@@ -441,71 +450,95 @@ function ItemDetail({ item, hub, reload, say, onDeleted, open, onClose, onPrevie
             }
           }}
         />
-      </div>
-    </aside>
+        </div></div>
+      </section>
+    </main>
   );
 }
 
-export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => void; say: Say }) {
-  const [items, setItems] = useState<Item[] | null>(null);
-  const [selected, setSelected] = useState(demoParam("select") ?? "");
+type Shelf = { items: { item: Item; span: number }[]; height: number; rest: number };
+
+/** Lays sheets edge to edge in rows that fill the width. A playlist is as wide as the frames in it. */
+function lay(items: Item[], W: number, target: number): Shelf[] {
+  const shelves: Shelf[] = [];
+  let row: Shelf["items"] = [];
+  const wide = () => row.reduce((n, x) => n + x.span, 0) * (16 / 9);
+  const close = (last = false) => {
+    const fill = W / wide();
+    // The last row keeps the usual height when it's short, and the space left over is where the next sheet goes.
+    const height = last && fill > target * 1.12 ? target : fill;
+    shelves.push({ items: row, height, rest: last ? Math.max(0, W - wide() * height) : 0 });
+    row = [];
+  };
+  for (const item of items) {
+    row.push({ item, span: Math.min(3, Math.max(1, item.media.length)) });
+    if (W / wide() <= target * 1.12) close();
+  }
+  if (row.length) close(true);
+  else shelves.push({ items: [], height: target * 0.7, rest: W });
+  return shelves;
+}
+
+/** Everything there is to show, laid edge to edge like prints on a table. */
+export function Library({ hub, items, failed, lost, reload, say }: { hub: HubState; items: Item[] | null; failed: string; lost: boolean; reload: () => Promise<void>; say: Say }) {
+  const [open, setOpen] = useState(demoParam("select") ?? "");
+  const back = useRef({ name: "", top: 0 });
   const [adding, setAdding] = useState(demoParam("open") === "new");
   const [creating, setCreating] = useState<{ name: string; kind: "slide" | "link" } | null>(demoParam("open") === "slide" ? { name: "lobby/welcome", kind: "slide" } : null);
   const [dropped, setDropped] = useState<File[]>();
-  const [sheet, setSheet] = useState(false);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [previewing, setPreviewing] = useState<Item | null>(null);
+  const [over, setOver] = useState("");
+  const [query, setQuery] = useState("");
+  const [table, width] = useWidth<HTMLDivElement>();
   const drop = useDrop((l) => { setDropped(l); setAdding(true); });
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSheet(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !(e.target as HTMLElement).closest?.("input, textarea, select, dialog") && !document.querySelector("dialog[open]") && close();
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, []);
-
-  const reload = useCallback(async () => {
-    try {
-      const list = await library();
-      setItems(list);
-      setSelected((s) => s || list[0]?.name || "");
-    } catch (e) {
-      say(`Can't load the library. ${e}`, true);
-    }
-    refresh();
-  }, [refresh, say]);
-
-  useEffect(() => {
-    reload();
-  }, [reload]);
-
-  // Keep screen counts current when other admins or screens change things.
-  useEffect(() => {
-    const t = setInterval(() => library().then(setItems).catch(() => {}), 10000);
-    return () => clearInterval(t);
-  }, []);
+  useEffect(() => { reload(); }, [reload]);
 
   async function create(name: string, files: Upload[], message: string) {
     if (items?.some((item) => item.name === name)) throw new Error(`${name} already exists. Pick a different name.`);
     await putContent(name, files, true, true);
     say(message);
     setCreating(null);
-    setSelected(name);
-    reload();
+    await reload();
+    show(name);
   }
 
-  const current = items?.find((i) => i.name === selected);
+  function show(name: string) {
+    if (!open) back.current = { name, top: scrollY };
+    setOpen(name);
+    scrollTo(0, 0);
+  }
+  function close() {
+    setOpen("");
+    requestAnimationFrame(() => {
+      if (!back.current.name) return;
+      scrollTo(0, back.current.top);
+      document.querySelector<HTMLElement>(`[data-host="${CSS.escape(back.current.name)}"]`)?.focus({ preventScroll: true });
+      back.current.name = "";
+    });
+  }
+  const current = items?.find((i) => i.name === open);
   const screenName = (h: string) => hub.players.find((p) => p.host === h)?.label || h;
+  const where = (i: Item) => (i.used_by.length > 2 ? `on ${i.used_by.length} screens` : i.used_by.length ? `on ${i.used_by.map(screenName).join(" and ")}` : "not on a screen");
 
   function openMenu(e: React.MouseEvent, i: Item) {
     e.preventDefault();
-    setSelected(i.name);
     const on = i.used_by.length;
-    setMenu({ x: e.clientX, y: e.clientY, items: [
-      { label: "Preview", onClick: () => setPreviewing(i) },
-      { label: "Open details", onClick: () => setSheet(true) },
-      { label: on ? `Push latest to its ${on === 1 ? "screen" : `${on} screens`}` : "Not on any screen", disabled: !on, onClick: async () => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const keyed = !e.clientX && !e.clientY;
+    const read = title(i.name, hub.content);
+    setMenu({ x: keyed ? box.left + 12 : e.clientX, y: keyed ? box.top + 24 : e.clientY, items: [
+      { label: "Open", onClick: () => show(i.name) },
+      { label: "Play it", onClick: () => setPreviewing(i) },
+      { label: on ? `Send the latest files to ${on === 1 ? "its screen" : `its ${on} screens`}` : "Not on any screen", disabled: !on, onClick: async () => {
         try {
-          for (const h of i.used_by) await act("push", h, i.name);
-          say(`Pushed the latest ${i.name} to ${i.used_by.map(screenName).join(", ")}.`);
+          await each(i.used_by, screenName, (h) => act("push", h, i.name));
+          say(`Sent the latest ${read} to ${i.used_by.map(screenName).join(", ")}.`);
         } catch (err) {
           say(String(err), true);
         }
@@ -515,8 +548,7 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
         try {
           await deleteContent(i.name);
           forgetPreviews(i.name);
-          say(`Deleted ${i.name}.`);
-          setSelected("");
+          say(`Deleted ${read}.`);
           reload();
         } catch (err) {
           say(String(err), true);
@@ -524,73 +556,61 @@ export function Library({ hub, refresh, say }: { hub: HubState; refresh: () => v
       } },
     ] });
   }
-  const cover = (i: Item) => i.media.find((f) => !isVideo(f) && !/\.link$/i.test(f)) ?? i.media[0];
+
+  const unused = items?.filter((i) => !i.used_by.length).length ?? 0;
+  const q = query.trim().toLowerCase();
+  const found = (items ?? []).filter((i) => !q || i.name.toLowerCase().includes(q) || title(i.name).toLowerCase().includes(q));
+  const pointed = items?.find((i) => i.name === over);
+  const shelves = width && items?.length ? lay(found, width, width < 620 ? 130 : Math.min(240, Math.max(150, width / 6.2))) : [];
 
   return (
     <>
-      <div className="toolbar page-head">
-        <div>
-          <h1 className="page-title">Library</h1>
-          <p className="copy-sm muted">{items ? `${items.length} ${items.length === 1 ? "item" : "items"} · ${size(items.reduce((n, i) => n + i.bytes, 0))}` : "Loading the library"}</p>
-        </div>
-        <div className="bar-actions">
-          <button className="btn primary" onClick={() => setAdding(true)}>New content</button>
-        </div>
-      </div>
-      <div className="layout">
-        <section aria-label="Library" className={drop.over ? "drop-hover" : ""} {...drop.props}>
-          {items && items.length === 0 ? (
-            <div className="empty">
-              <h2>The library is empty</h2>
-              <p className="copy-sm muted">Add images, videos, or PDFs, a message slide, a web link, or a web page folder. You can drag files here too.</p>
-              <div><button className="btn primary" onClick={() => setAdding(true)}>New content</button></div>
-            </div>
-          ) : (
-            <div className="wall">
-              {items?.map((i) => (
-                <button key={i.name} className="screen" aria-pressed={i.name === selected} onClick={() => { setSelected(i.name); setSheet(true); }} onContextMenu={(e) => openMenu(e, i)}>
-                  <div className="glass-frame">
-                    <div className="glass cover" aria-hidden="true">
-                      {i.kind === "playlist" && i.media[0] ? (
-                        <ItemThumb name={i.name} file={cover(i)} />
-                      ) : (
-                        <>
-                          <span className="glass-empty page"><PageGlyph />Web page</span>
-                          <PagePreview name={i.name} card />
-                        </>
-                      )}
-                      {i.kind === "playlist" && i.media.length > 1 && <span className="count">{i.media.length}</span>}
-                    </div>
-                  </div>
-                  <div className="card-body">
-                    <div className="caption">
-                      <span className="host">{i.name.split("/").pop()}</span>
-                      <span className="mono meta">{size(i.bytes)}</span>
-                    </div>
-                    <span className="caption-sub">{[i.name.includes("/") && i.name.split("/")[0], i.used_by.length ? `on ${i.used_by.length} ${i.used_by.length === 1 ? "screen" : "screens"}` : "not on any screen"].filter(Boolean).join(" · ")}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-        {current ? (
-          <ItemDetail key={current.name} item={current} hub={hub} reload={reload} say={say} onDeleted={() => { setSelected(""); setSheet(false); reload(); }} open={sheet} onClose={() => setSheet(false)} onPreview={() => setPreviewing(current)} />
-        ) : (
-          <aside className="detail placeholder">
-            <p className="copy-sm muted">Select an item to push it, edit it, or delete it.</p>
-          </aside>
-        )}
-      </div>
-      {sheet && <div className="sheet-backdrop" onClick={() => setSheet(false)} aria-hidden="true" />}
+      {current ? (
+        <ItemRoom key={current.name} item={current} hub={hub} reload={reload} say={say} onDeleted={() => { setOpen(""); reload(); }} onClose={close} onPreview={() => setPreviewing(current)} />
+      ) : (
+        <main className={`library ${drop.over ? "drop-hover" : ""}`} {...drop.props}>
+          <h1 className="unseen">Library</h1>
+          <div ref={table} className="table">
+            {items?.length ? shelves.map((s, n) => (
+              <div key={n} className="shelf" style={{ height: s.height }}>
+                {s.items.map(({ item, span }) => (
+                  <button key={item.name} className="sheet" data-host={item.name} style={{ width: s.height * span * (16 / 9) }} onClick={() => show(item.name)} onContextMenu={(e) => openMenu(e, item)}
+                    onPointerEnter={() => setOver(item.name)} onPointerLeave={() => setOver("")} aria-label={`${title(item.name, hub.content)}, ${kindLabel(item)}, ${where(item)}`}>
+                    <span className="frames" aria-hidden="true">
+                      {item.kind === "playlist" && item.media.length ? item.media.slice(0, 3).map((f) => <span key={f}><ItemThumb name={item.name} file={f} /></span>) : <span><Cover item={item} /></span>}
+                    </span>
+                    <span className="tab"><b>{title(item.name, hub.content)}</b></span>
+                  </button>
+                ))}
+                {s.rest > 90 && <button className="blank" style={{ width: s.rest }} onClick={() => setAdding(true)}><span>{s.rest > 250 ? "Add something, or drop files here" : "Add"}</span></button>}
+              </div>
+            )) : (
+              <Field className="nothing">
+                <button className="nothing-sheet" data-lift onClick={() => setAdding(true)} disabled={!items} aria-label="Add something to show"><span className="face" data-rise={items ? 90 : 0} data-hot="true" /></button>
+              </Field>
+            )}
+          </div>
+          <Foot bad={!!failed && !items || lost} tools={!!items?.length && (
+            <>
+              <input className="find" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find content" aria-label="Find content" />
+              <button className="tool" onClick={() => setAdding(true)}>Add content</button>
+            </>
+          )} say={lost ? <>The hub isn't answering. <span className="quiet">Screens keep playing what they have.</span></>
+            : !items ? (failed ? <>The library didn't load. <button className="word" onClick={() => reload()}>Try again</button></> : "Opening the library")
+            : pointed ? `${title(pointed.name, hub.content)} is ${where(pointed)}.`
+            : !items.length ? <>Nothing to show yet. <button className="word" onClick={() => setAdding(true)}>Add something</button>, or drop files here.</>
+            : q && !found.length ? <>Nothing here matches that. <button className="word" onClick={() => setQuery("")}>Show it all</button></>
+            : `${count(items.length, true)} ${items.length === 1 ? "thing" : "things"} to show${unused ? `, ${count(unused)} not on a screen` : ", all of it on screens"}.`} />
+        </main>
+      )}
       {menu && <ContextMenu at={menu} onClose={() => setMenu(null)} />}
       {previewing && <Preview item={previewing} onClose={() => setPreviewing(null)} />}
       {adding && (
-        <NewContent names={items?.map((item) => item.name) ?? []} dropped={dropped} onClose={() => { setAdding(false); setDropped(undefined); }} onDone={(n) => { setSelected(n); reload(); }} say={say}
+        <NewContent names={items?.map((item) => item.name) ?? []} dropped={dropped} onClose={() => { setAdding(false); setDropped(undefined); }} onDone={(n) => { reload().then(() => show(n)); }} say={say}
           onNext={(name, kind) => { setAdding(false); setCreating({ name, kind }); }} />
       )}
       {creating?.kind === "slide" && (
-        <SlideEditor initial={demoParam("open") === "slide" ? { title: "Happy hour 3 to 6", text: "Half-price appetizers at the bar every weekday", background: "#1d3b2a", color: "#f4efe4", align: "center", clock: true } : undefined}
+        <SlideEditor initial={demoParam("open") === "slide" ? { title: "Open late tonight", text: "Doors close at ten", background: "#1d3b2a", color: "#f4efe4", align: "center", clock: true } : undefined}
           onClose={() => setCreating(null)} onSave={(slide, files) => create(creating.name, [...files, jsonUpload("slide-1.slide", slide)], `Added ${creating.name} to the library.`)} />
       )}
       {creating?.kind === "link" && (

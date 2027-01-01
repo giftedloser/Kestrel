@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { demoParam, pageUrl, preview, releasePreview, watchPreviews } from "./hub";
+import { pageUrl, preview, releasePreview, watchPreviews } from "./hub";
 
 const days = (s: number) => {
   const d = Math.round(s / 86400);
@@ -12,6 +12,35 @@ export const size = (b: number) => (b < 1024 * 1024 ? `${Math.max(1, Math.round(
 export const isVideo = (f: string) => /\.(mp4|webm)$/i.test(f);
 
 export type Say = (text: string, err?: boolean) => void;
+
+/** Runs one job per screen and keeps going past failures, then says exactly which ones didn't work. */
+export async function each<T>(list: T[], name: (x: T) => string, job: (x: T) => Promise<unknown>) {
+  const failed: string[] = [];
+  let why = "";
+  for (const x of list) await job(x).catch((e) => { failed.push(name(x)); why = String(e); });
+  if (failed.length) throw `${failed.length === list.length ? "That didn't work on any screen" : `Done on ${list.length - failed.length} of ${list.length}. It didn't work on ${failed.join(", ")}`}. ${why}`;
+}
+
+/** Copies text. Browsers block the clipboard on plain HTTP pages, so it falls back to the older way. */
+export function CopyButton({ text, disabled }: { text: string; disabled?: boolean }) {
+  const [done, setDone] = useState<boolean | null>(null);
+  useEffect(() => setDone(null), [text]);
+  const old = (near: HTMLElement) => {
+    const area = Object.assign(document.createElement("textarea"), { value: text });
+    near.append(area); // inside the dialog, or it can't take focus
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    near.focus();
+    return ok;
+  };
+  return (
+    <button type="button" className="btn sm" disabled={disabled} onClick={async (e) => {
+      const near = e.currentTarget;
+      try { await navigator.clipboard.writeText(text); setDone(true); } catch { setDone(old(near)); }
+    }}>{done === null ? "Copy" : done ? "Copied" : "Select it to copy"}</button>
+  );
+}
 
 /** A button that needs a second click within 4 seconds. */
 export function ConfirmButton({ className = "btn", label, confirm, onConfirm, disabled, title, ariaLabel }: { className?: string; label: React.ReactNode; confirm: string; onConfirm: () => void; disabled?: boolean; title?: string; ariaLabel?: string }) {
@@ -52,12 +81,12 @@ export function Seg<T extends string | number>({ label, value, options, onChange
   );
 }
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide, first = "input, select, textarea" }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; first?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const back = useRef(document.activeElement as HTMLElement | null); // read before the dialog takes focus
   useEffect(() => {
     ref.current?.showModal();
-    ref.current?.querySelector<HTMLElement>("input, select, textarea")?.focus(); // start in the first field, not on Close
+    ref.current?.querySelector<HTMLElement>(first)?.focus(); // start in the first field, not on Close
     return () => back.current?.focus(); // return to the button that opened it
   }, []);
   return (
@@ -90,11 +119,11 @@ export function ContextMenu({ at, onClose }: { at: MenuAt; onClose: () => void }
     const away = (e: Event) => !ref.current?.contains(e.target as Node) && onClose();
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.stopPropagation(); onClose(); }
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
       e.preventDefault();
       const all = [...ref.current!.querySelectorAll<HTMLElement>("button:not(:disabled)")];
       const i = all.indexOf(document.activeElement as HTMLElement);
-      all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+      (e.key === "Home" ? all[0] : e.key === "End" ? all[all.length - 1] : all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length])?.focus();
     };
     addEventListener("pointerdown", away, true);
     addEventListener("keydown", key, true);
@@ -206,33 +235,7 @@ export function PageGlyph() {
   );
 }
 
-// Which folds are open, remembered while the app is open so each screen's panel opens the same way.
-const foldState = new Map<string, boolean>();
-
-/** A section of the details panel that collapses to one summary line. */
-export function Fold({ id, title, summary, children, defaultOpen = false }: { id: string; title: string; summary?: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(foldState.get(id) ?? (defaultOpen || demoParam("folds") !== null));
-  const toggle = () => {
-    foldState.set(id, !open);
-    setOpen(!open);
-  };
-  return (
-    <section className={`fold ${open ? "open" : ""}`} aria-label={title}>
-      <button className="fold-head" aria-expanded={open} onClick={toggle}>
-        <span className="fold-title">{title}</span>
-        {!open && summary && <span className="fold-sum">{summary}</span>}
-        <svg className="fold-chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 6l6 6-6 6" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      </button>
-      {open && <div className="fold-body">{children}</div>}
-    </section>
-  );
-}
-
-/** Closes a slide-over panel from its top corner on narrow windows. */
-export function SheetClose({ onClose }: { onClose: () => void }) {
-  return (
-    <button className="icon-btn sheet-close" aria-label="Close details" onClick={onClose}>
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
-    </button>
-  );
-}
+/** The K from the app icon: fourteen lines. */
+export const Mark = () => (
+  <svg className="mark" viewBox="33 21 198 192" fill="currentColor" aria-hidden><path d="M33 21h58v10h-58zM155 21h68v10h-68zM33 35h58v10h-58zM145 35h67v10h-67zM33 49h58v10h-58zM135 49h65v10h-65zM33 63h58v10h-58zM125 63h63v10h-63zM33 77h58v10h-58zM115 77h61v10h-61zM33 91h58v10h-58zM105 91h59v10h-59zM33 105h58v10h-58zM95 105h59v10h-59zM33 119h131v10h-131zM33 133h143v10h-143zM33 147h67v10h-67zM115 147h70v10h-70zM33 161h58v10h-58zM127 161h70v10h-70zM33 175h58v10h-58zM138 175h70v10h-70zM33 189h58v10h-58zM147 189h73v10h-73zM33 203h58v10h-58zM158 203h73v10h-73z"/></svg>
+);

@@ -78,7 +78,7 @@ impl Config {
         };
         let ca = get("KESTREL_CA", "ca").unwrap_or_default();
         let server = get("KESTREL_SERVER", "server").ok_or("No hub address yet. Press O to connect this screen.")?.trim_end_matches('/').to_string();
-        let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20));
+        let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).no_proxy();
         if !ca.is_empty() {
             let pem = ca_pem(home, &server, &ca)?;
             builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem).map_err(|e| format!("That certificate file isn't valid: {e}"))?);
@@ -142,11 +142,11 @@ fn ca_pem(home: &Path, server: &str, ca: &str) -> Result<Vec<u8>, String> {
         if matches(&pem) { return Ok(pem) }
     }
     // The download can't be trusted yet; the fingerprint check is what makes it safe.
-    let pem = reqwest::blocking::Client::builder().danger_accept_invalid_certs(true).timeout(Duration::from_secs(10)).build()
+    let pem = reqwest::blocking::Client::builder().danger_accept_invalid_certs(true).no_proxy().timeout(Duration::from_secs(10)).build()
         .and_then(|c| c.get(format!("{server}/kestrel-ca.pem")).send())
         .and_then(|r| r.error_for_status())
         .and_then(|r| r.bytes())
-        .map_err(|e| format!("Can't get the hub's certificate to check its fingerprint: {e}"))?
+        .map_err(|e| format!("Couldn't get the hub's certificate to check its fingerprint. {}", plain_error(&e)))?
         .to_vec();
     if !matches(&pem) {
         return Err("The hub's certificate doesn't match that fingerprint. Check it in Kestrel Admin, under Settings.".into());
@@ -166,13 +166,7 @@ fn valid_release(rid: &str) -> bool {
         && hash.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(tmp, path)
-}
-
-// Settings saves must reach disk before reporting success, including the renamed directory entry.
+// A screen loses power without warning, so a write only counts once it's on disk, including the renamed directory entry.
 fn sync_parent(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
@@ -194,8 +188,36 @@ fn write_saved_settings(path: &Path, text: &str) -> std::io::Result<()> {
     sync_parent(path)
 }
 
+const DISK_FULL: &str = "This screen's disk is full, so it can't download new content.";
+
+fn io_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull { DISK_FULL.into() } else { e.to_string() }
+}
+
+/// What went wrong reaching the hub, in words someone standing at the screen can act on.
+fn plain_error(e: &reqwest::Error) -> String {
+    let detail = format!("{e:?}");
+    if detail.contains("UnknownIssuer") || detail.contains("InvalidCertificate") || detail.contains("certificate") {
+        "This screen doesn't trust the hub's certificate. Press O, open Hub, and enter the fingerprint from Kestrel Admin.".into()
+    } else if e.is_timeout() {
+        "The hub took too long to answer.".into()
+    } else if e.is_connect() {
+        "Can't reach the hub. Check that it's on, and that this screen is on the same network.".into()
+    } else {
+        e.status().map_or_else(|| format!("Can't reach the hub: {e}"), |s| format!("The hub answered with an error ({}).", s.as_u16()))
+    }
+}
+
 fn read_json(path: &Path) -> Value {
     fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
+}
+
+/// True once this screen has been given a hub, whether or not it can reach it.
+fn has_hub(home: &Path) -> bool {
+    std::env::var("KESTREL_SERVER").is_ok_and(|v| !v.trim().is_empty())
+        || read_connection(home).is_ok_and(|c| c["server"].as_str().is_some_and(|v| !v.trim().is_empty()))
+        || fs::read_to_string(std::env::var("KESTREL_ENV_FILE").unwrap_or_else(|_| "/etc/kestrel/agent.env".into()))
+            .is_ok_and(|t| t.lines().any(|l| l.trim().strip_prefix("KESTREL_SERVER=").is_some_and(|v| !v.trim().is_empty())))
 }
 
 // Connection settings must not silently become empty when a read or parse fails.
@@ -248,7 +270,32 @@ fn settings_with_error(home: &Path) -> (Value, bool, Option<String>) {
     (s, overridden, error)
 }
 
+/// What Windows needs from a screen that runs for months.
+#[cfg(windows)]
+mod windows_api {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+        fn GetTickCount64() -> u64;
+    }
+    /// Keeps the display and the PC awake for as long as the calling thread lives.
+    pub fn stay_awake() {
+        const CONTINUOUS: u32 = 0x8000_0000;
+        const SYSTEM: u32 = 1;
+        const DISPLAY: u32 = 2;
+        // SAFETY: takes flags by value and touches no memory of ours.
+        unsafe { SetThreadExecutionState(CONTINUOUS | SYSTEM | DISPLAY) };
+    }
+    pub fn seconds_up() -> f64 {
+        // SAFETY: takes nothing and returns a number.
+        unsafe { GetTickCount64() as f64 / 1000.0 }
+    }
+}
+
 fn uptime() -> f64 {
+    #[cfg(windows)]
+    return windows_api::seconds_up();
+    #[cfg(not(windows))]
     fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse().ok()).unwrap_or(0.0)
 }
 
@@ -268,10 +315,10 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
                 .timeout(Duration::from_secs(1800))
                 .send()
                 .and_then(|r| r.error_for_status())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| plain_error(&e))?;
             // Download to disk, not memory: a video playlist can be bigger than a Fire TV Stick's free RAM.
-            let mut file = fs::File::create(&download).map_err(|e| e.to_string())?;
-            res.copy_to(&mut file).map_err(|e| e.to_string())?;
+            let mut file = fs::File::create(&download).map_err(io_error)?;
+            std::io::copy(&mut res, &mut file).map_err(io_error)?;
             drop(file);
             let opened = fs::File::open(&download).map_err(|e| e.to_string());
             let mut zip = opened.and_then(|f| zip::ZipArchive::new(f).map_err(|e| e.to_string()))?;
@@ -288,7 +335,9 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
                 if let Some(parent) = out.parent() {
                     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::io::copy(&mut f, &mut fs::File::create(&out).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                let mut written = fs::File::create(&out).map_err(io_error)?;
+                std::io::copy(&mut f, &mut written).map_err(io_error)?;
+                written.sync_all().map_err(io_error)?;
             }
             drop(zip);
             let _ = fs::remove_file(&download);
@@ -296,8 +345,8 @@ fn install(cfg: &Config, rid: &str) -> Result<(), String> {
                 return Err(format!("release {rid} has nothing to show"));
             }
             let _ = fs::remove_dir_all(&dest);
-            fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
-            Ok(())
+            fs::rename(&tmp, &dest).map_err(io_error)?;
+            sync_parent(&dest).map_err(io_error)
         })();
         let _ = fs::remove_file(&download);
         let _ = fs::remove_dir_all(&tmp);
@@ -321,7 +370,7 @@ fn installed(home: &Path) -> Vec<String> {
 }
 
 /// Removes old releases, never one the screen shows now or on its schedule.
-fn prune(home: &Path, keep: &[String]) {
+fn prune(home: &Path, keep: &[String], spare: usize) {
     let Ok(entries) = fs::read_dir(home.join("releases")) else { return };
     let mut old: Vec<_> = entries
         .flatten()
@@ -329,8 +378,19 @@ fn prune(home: &Path, keep: &[String]) {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     old.sort_by_key(|e| std::cmp::Reverse(e.0));
-    for (_, path) in old.into_iter().skip(KEEP - 1) {
+    for (_, path) in old.into_iter().skip(spare) {
         let _ = fs::remove_dir_all(path);
+    }
+}
+
+/// Clears downloads cut off by a restart. They'd never be finished, and a video can take up a lot of a small disk.
+fn clear_leftovers(home: &Path) {
+    for path in fs::read_dir(home.join("releases")).into_iter().flatten().flatten().map(|e| e.path()) {
+        match path.extension().and_then(|x| x.to_str()) {
+            Some("download") => { let _ = fs::remove_file(path); }
+            Some("partial") => { let _ = fs::remove_dir_all(path); }
+            _ => {}
+        }
     }
 }
 
@@ -363,7 +423,7 @@ pub fn apply_schedule(home: &Path) -> bool {
     let have = |r: &str| home.join("releases").join(r).is_dir();
     let want = pick(&state["schedule"], state["release"].as_str(), day, &now.format("%H:%M").to_string(), &have);
     match want {
-        Some(rid) if current(home).as_deref() != Some(rid.as_str()) => write_atomic(&home.join("current"), &rid).is_ok(),
+        Some(rid) if current(home).as_deref() != Some(rid.as_str()) => write_saved_settings(&home.join("current"), &rid).is_ok(),
         None if pick(&state["schedule"], state["release"].as_str(), day, &now.format("%H:%M").to_string(), &|_| true).is_none() => {
             // No assignment at this time, rather than an assigned release that failed to download.
             fs::remove_file(home.join("current")).is_ok()
@@ -404,6 +464,7 @@ pub fn forget_shared_token(home: &Path, own: &str) -> Result<bool, String> {
 pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String> {
     fs::create_dir_all(&cfg.home).map_err(|e| e.to_string())?;
     let mut state = read_json(&cfg.home.join("state.json"));
+    let before = state.clone();
     let overridden = effective_settings(&cfg.home).1;
     let want: Value = cfg
         .client
@@ -416,7 +477,7 @@ pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String>
         .and_then(|r| r.json())
         .map_err(|e| match e.status().map(|s| s.as_u16()) {
             Some(403) => "The hub rejected this screen's token. It may have been revoked in Kestrel Admin. Press O and check the token.".to_string(),
-            _ => format!("Can't reach the hub: {e}"),
+            _ => plain_error(&e),
         })?;
 
     let mut changed = false;
@@ -444,7 +505,10 @@ pub fn check_in_controls(cfg: &Config) -> Result<(Outcome, Vec<String>), String>
         changed |= !first_run; // first run: the window just opened with whatever it had
         state["settings"] = want["settings"].clone();
     }
-    write_atomic(&cfg.home.join("state.json"), &state.to_string()).map_err(|e| e.to_string())?;
+    // Most check-ins change nothing, so they write nothing.
+    if state != before {
+        write_saved_settings(&cfg.home.join("state.json"), &state.to_string()).map_err(io_error)?;
+    }
     changed |= apply_schedule(&cfg.home);
     let player_token = want["player_token"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
     Ok((Outcome { reload: changed, screenshot, player_token }, needed))
@@ -459,14 +523,24 @@ fn release_ids(state: &Value) -> Vec<String> {
 }
 
 fn install_needed(cfg: &Config, needed: &[String]) -> Result<(), String> {
+    clear_leftovers(&cfg.home);
+    let in_use = || {
+        let mut keep = release_ids(&read_json(&cfg.home.join("state.json")));
+        keep.extend(current(&cfg.home));
+        keep
+    };
+    // One bad release doesn't hold back the rest. The first problem is the one reported.
+    let mut problem = None;
     for rid in needed {
-        if !valid_release(rid) { return Err(format!("bad release id {rid:?}")); }
-        install(cfg, rid)?;
+        let mut result = if valid_release(rid) { install(cfg, rid) } else { Err(format!("bad release id {rid:?}")) };
+        if result.as_ref().is_err_and(|e| e == DISK_FULL) {
+            prune(&cfg.home, &in_use(), 0); // give up the older copies kept for going back, and try once more
+            result = install(cfg, rid);
+        }
+        if let Err(e) = result { problem.get_or_insert(e); }
     }
-    let mut keep = release_ids(&read_json(&cfg.home.join("state.json")));
-    keep.extend(current(&cfg.home));
-    prune(&cfg.home, &keep);
-    Ok(())
+    prune(&cfg.home, &in_use(), KEEP - 1);
+    problem.map_or(Ok(()), Err)
 }
 
 /// Synchronous sync for CLI callers and integration tests. The window polls controls separately.
@@ -490,7 +564,9 @@ fn capture(path: &Path) -> Result<(), String> {
     let status = {
         use std::os::windows::process::CommandExt;
         let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
+            "Add-Type -Name Dpi -Namespace Kestrel -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'; \
+             [void][Kestrel.Dpi]::SetProcessDPIAware(); \
+             Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
              $s=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($s); \
              $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $w=640; $h=[int]($b.Height*$w/$b.Width); \
              $t=New-Object System.Drawing.Bitmap $s,$w,$h; $t.Save('{}',[System.Drawing.Imaging.ImageFormat]::Jpeg)",
@@ -499,8 +575,17 @@ fn capture(path: &Path) -> Result<(), String> {
         std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .creation_flags(0x0800_0000) // no console window
-            .status()
-            .is_ok_and(|s| s.success())
+            .spawn()
+            .is_ok_and(|mut child| {
+                let start = Instant::now();
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break status.success(),
+                        Ok(None) if start.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_millis(100)),
+                        _ => { let _ = child.kill(); let _ = child.wait(); break false }
+                    }
+                }
+            })
     };
     // Android: MainActivity.kestrelCapture copies the window and writes the file when it's ready.
     #[cfg(target_os = "android")]
@@ -694,7 +779,7 @@ pub fn manifest(home: &Path, host: &str) -> Value {
         "pin": state["options_pin"].is_object(),
         "pages": PAGE_PORT.get().map(|p| format!("http://127.0.0.1:{p}/")),
         // The running app already knows; tests and first start read the settings.
-        "setup": SHARED.get().map_or_else(|| Config::load(home).is_err(), |sh| sh.cfg.lock().unwrap().is_none()),
+        "setup": SHARED.get().is_none_or(|sh| sh.cfg.lock().unwrap().is_none()) && !has_hub(home),
     })
 }
 
@@ -705,7 +790,14 @@ const STAGE: &str = include_str!("stage.html");
 pub fn serve(home: &Path, host: &str, url_path: &str) -> (u16, &'static str, Vec<u8>) {
     let path = url_path.split(['?', '#']).next().unwrap_or("").trim_start_matches('/');
     if path == "__kestrel" {
-        let m = manifest(home, host).to_string().replace("</", "<\\/");
+        let mut m = manifest(home, host);
+        // Each load of the stage numbers its link requests after every earlier load's, whatever the clock does.
+        if let Some(shared) = SHARED.get() {
+            let mut latest = shared.link_request.lock().unwrap();
+            *latest += 1_000_000;
+            m["linkBase"] = json!(*latest);
+        }
+        let m = m.to_string().replace('<', "\\u003c"); // nothing in a name or message can end the script
         return (200, "text/html; charset=utf-8", STAGE.replace("/*MANIFEST*/null", &m).into_bytes());
     }
     let (file, decoded) = match asset_path(home, url_path) {
@@ -805,6 +897,8 @@ struct Status {
     ok: bool,
     last: Option<Instant>,
     message: String,
+    /// Why new content hasn't arrived, kept apart from the connection's own message.
+    download: Option<String>,
 }
 
 pub struct Shared {
@@ -839,6 +933,7 @@ async fn info(shared: tauri::State<'_, Arc<Shared>>) -> Result<Value, String> {
         "ok": st.ok,
         "lastCheck": st.last.map(|t| t.elapsed().as_secs()),
         "message": st.message,
+        "downloadError": st.download,
         "wifi": wifi,
         "windows": cfg!(windows),
         "autostart": autostart(),
@@ -968,12 +1063,18 @@ fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), String> 
     }
 }
 
+/// Only an emergency takes the whole screen from a web link. Smaller messages sit beside it.
+#[cfg(desktop)]
+fn emergency(home: &Path) -> bool {
+    read_json(&home.join("state.json"))["alert"]["level"] == "emergency"
+}
+
 /// Web links show in their own window over the player, since many sites (Google, most news sites)
 /// refuse to load inside a frame. The window never takes the keyboard, so O and Menu keep working,
 /// and it has no access to the player's commands.
 // async: creating a window from a plain command deadlocks on Windows.
 #[tauri::command]
-async fn show_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>, url: String, request: u64) -> Result<(), String> {
+async fn show_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>, url: String, request: u64, area: Option<[f64; 4]>) -> Result<(), String> {
     #[cfg(desktop)]
     {
         use tauri::Manager;
@@ -981,14 +1082,19 @@ async fn show_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>,
             let mut latest = shared.link_request.lock().unwrap();
             if request < *latest { return Ok(()) }
             *latest = request;
-            if !read_json(&shared.home.join("state.json"))["alert"].is_null() { return Ok(()) }
+            if emergency(&shared.home) { return Ok(()) }
         }
         let parsed: tauri::Url = url.parse().map_err(|_| "Not a web address.".to_string())?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("Only http and https links can be shown.".into());
         }
         let main = app.get_webview_window("main").ok_or("no player window")?;
-        let (pos, size) = (main.outer_position().map_err(|e| e.to_string())?, main.outer_size().map_err(|e| e.to_string())?);
+        // The stage says which part of the window the link gets, as fractions, so a message along an edge stays in view.
+        let [x, y, w, h] = area.unwrap_or([0.0, 0.0, 1.0, 1.0]).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        let (pos, size) = (main.inner_position().map_err(|e| e.to_string())?, main.inner_size().map_err(|e| e.to_string())?);
+        let (width, height) = (f64::from(size.width), f64::from(size.height));
+        let pos = tauri::PhysicalPosition::new(pos.x + (x * width).round() as i32, pos.y + (y * height).round() as i32);
+        let size = tauri::PhysicalSize::new((w.min(1.0 - x) * width).round().max(1.0) as u32, (h.min(1.0 - y) * height).round().max(1.0) as u32);
         let link = match app.get_webview_window("link") {
             Some(w) => w,
             None => tauri::WebviewWindowBuilder::new(&app, "link", tauri::WebviewUrl::External(parsed.clone()))
@@ -1004,7 +1110,7 @@ async fn show_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>,
         };
         // A hide/new item can arrive while Windows creates the webview.
         let latest = shared.link_request.lock().unwrap();
-        if request != *latest || !read_json(&shared.home.join("state.json"))["alert"].is_null() { return Ok(()) }
+        if request != *latest || emergency(&shared.home) { return Ok(()) }
         // Only load when the address changes; showing it again keeps the page as it was.
         if link.url().ok().as_ref() != Some(&parsed) {
             link.navigate(parsed).map_err(|e| e.to_string())?;
@@ -1017,19 +1123,23 @@ async fn show_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>,
     }
     #[cfg(mobile)]
     {
-        let _ = (app, shared, url, request);
+        let _ = (app, shared, url, request, area);
         Err("Links play in the page on this device.".into())
     }
 }
 
 #[tauri::command]
-async fn hide_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>, request: u64) -> Result<(), String> {
+async fn hide_link(app: tauri::AppHandle, shared: tauri::State<'_, Arc<Shared>>, request: u64, stop: Option<bool>) -> Result<(), String> {
     use tauri::Manager;
     let mut latest = shared.link_request.lock().unwrap();
     if request < *latest { return Ok(()) }
     *latest = request;
     if let Some(w) = app.get_webview_window("link") {
         let _ = w.hide();
+        // A hidden page would keep playing sound and using the processor.
+        if stop.unwrap_or(false) {
+            if let Ok(blank) = "about:blank".parse() { let _ = w.navigate(blank); }
+        }
     }
     Ok(())
 }
@@ -1079,7 +1189,7 @@ const START_URL: &str = "kestrel://localhost/__kestrel";
 /// Set once the app knows where it keeps its files (on Android that's only known after startup).
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 static PAGE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-const PAGE_HELPER: &str = include_str!("page-helper.js");
+const PAGE_HELPER: &str = concat!(include_str!("page-keys.js"), include_str!("page-helper.js"));
 
 /// Puts the page helper (player keys, and the relay for CORS-less APIs) first in a web page's head.
 fn with_helper(html: &[u8]) -> Vec<u8> {
@@ -1114,28 +1224,35 @@ fn public_addr(url: &reqwest::Url) -> Option<std::net::SocketAddr> {
 /// ponytail: plain GET, 20s timeout, 10MB cap; add headers or POST if a page needs them.
 fn relay(url: &str) -> (u16, &'static str, Vec<u8>) {
     let refused = |why: &str| (403, "text/plain", why.as_bytes().to_vec());
-    let Ok(parsed) = reqwest::Url::parse(url) else { return refused("not a web address") };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return refused("only http and https");
-    }
-    let Some(addr) = public_addr(&parsed) else { return refused("only public internet addresses") };
-    let redirects = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 || public_addr(attempt.url()).is_none() { attempt.stop() } else { attempt.follow() }
-    });
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .redirect(redirects)
-        .resolve(parsed.host_str().unwrap_or_default(), addr)
-        .build();
-    let Ok(res) = client.and_then(|c| c.get(parsed).header("Accept", "application/json, */*").send()) else {
-        return (404, "text/plain", b"unreachable".to_vec());
+    let unreachable = || (404, "text/plain", b"unreachable".to_vec());
+    let Ok(mut target) = reqwest::Url::parse(url) else { return refused("not a web address") };
+    let mut hops = 0;
+    // Redirects are followed by hand, so each address is checked and pinned before it's used.
+    let res = loop {
+        if !matches!(target.scheme(), "http" | "https") {
+            return refused("only http and https");
+        }
+        let Some(addr) = public_addr(&target) else { return refused("only public internet addresses") };
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(target.host_str().unwrap_or_default(), addr)
+            .build();
+        let Ok(res) = client.and_then(|c| c.get(target.clone()).header("Accept", "application/json, */*").send()) else { return unreachable() };
+        if !res.status().is_redirection() { break res }
+        hops += 1;
+        let next = res.headers().get("location").and_then(|l| l.to_str().ok()).and_then(|l| target.join(l).ok());
+        match next {
+            Some(next) if hops <= 5 => target = next,
+            _ => return unreachable(),
+        }
     };
     let status = res.status().as_u16();
     let ctype = match res.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("") {
         t if t.contains("json") => "application/json",
         t if t.contains("xml") => "application/xml",
-        t if t.contains("html") => "text/html; charset=utf-8",
-        _ => "text/plain; charset=utf-8",
+        _ => "text/plain; charset=utf-8", // never HTML: a fetched page must not open as one of the screen's own
     };
     let mut body = Vec::new();
     let _ = res.take(10 * 1024 * 1024).read_to_end(&mut body);
@@ -1278,6 +1395,7 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![info, unlock_options, save_connection, set_local, check_now, set_fullscreen, set_autostart, exit_player, wifi_scan, wifi_connect, show_link, hide_link])
         .register_uri_scheme_protocol("kestrel", move |_ctx, req| {
+            let stage = req.uri().path() == "/__kestrel";
             let (status, ctype, body) = match SHARED.get() {
                 Some(sh) => {
                     let cfg = sh.cfg.lock().unwrap().clone();
@@ -1291,6 +1409,8 @@ pub fn run() {
                 .header("Cache-Control", "no-store")
                 // Sandboxed web page content has its own origin and still needs to read its files.
                 .header("Access-Control-Allow-Origin", "*")
+                // Only the stage may use the player's commands. Content opened from here has no rights of its own.
+                .header("Content-Security-Policy", if stage { "frame-ancestors 'none'" } else { "sandbox allow-scripts allow-forms" })
                 .body(body)
                 .unwrap()
         })
@@ -1307,7 +1427,7 @@ pub fn run() {
             let shared = Arc::new(Shared {
                 home: home.clone(),
                 host,
-                status: Mutex::new(Status { ok: false, last: None, message: cfg.as_ref().err().cloned().unwrap_or_else(|| "Starting".into()) }),
+                status: Mutex::new(Status { ok: false, last: None, message: cfg.as_ref().err().cloned().unwrap_or_else(|| "Starting".into()), download: None }),
                 cfg: Mutex::new(cfg.ok().map(Arc::new)),
                 wake: Mutex::new(wake),
                 link_request: Mutex::new(0),
@@ -1326,16 +1446,18 @@ pub fn run() {
             let transfer_sync = sync.clone();
             std::thread::spawn(move || {
                 while let Ok((cfg, needed)) = pending.recv() {
-                    match install_needed(&cfg, &needed) {
-                        Err(e) => transfer_sync.status.lock().unwrap().message = format!("Download failed: {e}"),
-                        Ok(()) => { let _ = transfer_sync.wake.lock().unwrap().send(()); }
-                    }
+                    let problem = install_needed(&cfg, &needed).err();
+                    let failed = problem.is_some();
+                    transfer_sync.status.lock().unwrap().download = problem;
+                    if !failed { let _ = transfer_sync.wake.lock().unwrap().send(()); }
                 }
             });
             let mut last_shot: Option<Instant> = None;
             let mut mode: Option<String> = None;
             std::thread::spawn(move || {
                 let mut next_check = Instant::now();
+                #[cfg(windows)]
+                windows_api::stay_awake(); // lasts as long as this thread, which is as long as the player
                 loop {
                     if apply_schedule(&sync.home) { let _ = window.eval("window.kestrelReload ? kestrelReload() : location.reload()"); }
                     let resolution = effective_settings(&sync.home).0["resolution"].as_str().unwrap_or("1920x1080").to_string();
@@ -1392,6 +1514,8 @@ pub fn run() {
                                     if outcome.reload || first_connection { let _ = window.eval("window.kestrelReload ? kestrelReload() : location.reload()"); }
                                     if needed.iter().any(|r| !cfg.home.join("releases").join(r).is_dir()) {
                                         let _ = downloads.try_send((cfg.clone(), needed));
+                                    } else {
+                                        sync.status.lock().unwrap().download = None;
                                     }
                                     if outcome.screenshot || last_shot.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
                                         last_shot = Some(Instant::now());
@@ -1440,7 +1564,7 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         let (wake, _receiver) = mpsc::channel();
         let shared = Shared {
             home: home.clone(), host: "lobby".into(), cfg: Mutex::new(None),
-            status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
+            status: Mutex::new(Status { ok: false, last: None, message: String::new(), download: None }),
             wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
         };
         assert!(check_options_pin(&shared, "").unwrap(), "no PIN set: the panel opens");
@@ -1463,7 +1587,7 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         let (wake, _receiver) = mpsc::channel();
         let shared = Shared {
             home: home.clone(), host: "lobby".into(), cfg: Mutex::new(None),
-            status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
+            status: Mutex::new(Status { ok: false, last: None, message: String::new(), download: None }),
             wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
         };
         save_connection_settings(&shared, "http://127.0.0.1:9".into(), "shared-token".into(), String::new(), Some("lobby".into())).unwrap();
@@ -1521,7 +1645,7 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         let (wake, _receiver) = mpsc::channel();
         let shared = Shared {
             home: home.clone(), host: "startup-name".into(), cfg: Mutex::new(None),
-            status: Mutex::new(Status { ok: false, last: None, message: String::new() }),
+            status: Mutex::new(Status { ok: false, last: None, message: String::new(), download: None }),
             wake: Mutex::new(wake), link_request: Mutex::new(0), settings_save: Mutex::new(()), pin_failures: Mutex::new((0, None)),
         };
         save_connection_settings(&shared, "http://127.0.0.1:8443/".into(), "saved-token".into(), String::new(), Some("saved-name".into())).unwrap();
@@ -1546,5 +1670,36 @@ XfYOnGqUnz+LhHFHbWzpvg78gNRlZWAAEmEKqPP7sw==
         assert_eq!(effective_settings(&home), (default_settings(), false));
         fs::remove_file(home.join("config.json")).unwrap();
         fs::remove_dir(home).unwrap();
+    }
+
+    #[test]
+    fn interrupted_downloads_are_cleared_and_old_releases_make_room() {
+        let home = std::env::temp_dir().join(format!("kestrel-room-{}", std::process::id()));
+        let releases = home.join("releases");
+        let ids = ["tide-00000000000a", "tide-00000000000b", "tide-00000000000c", "tide-00000000000d"];
+        for id in ids { fs::create_dir_all(releases.join(id)).unwrap(); }
+        fs::create_dir_all(releases.join("sun-00000000000e.partial")).unwrap();
+        fs::write(releases.join("sun-00000000000e.download"), "half").unwrap();
+        clear_leftovers(&home);
+        assert_eq!(installed(&home), ids, "only the cut-off download goes");
+        assert!(!releases.join("sun-00000000000e.partial").exists() && !releases.join("sun-00000000000e.download").exists());
+        prune(&home, &[ids[0].to_string()], KEEP - 1);
+        assert_eq!(installed(&home).len(), 3);
+        prune(&home, &[ids[0].to_string()], 0);
+        assert_eq!(installed(&home), [ids[0]], "what's on screen is never given up");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn errors_say_what_to_do_and_the_relay_stays_on_the_internet() {
+        let e = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap().get("http://127.0.0.1:9/").send().unwrap_err();
+        let said = plain_error(&e);
+        assert!(said.starts_with("Can't reach the hub") || said.contains("too long"), "{said}");
+        assert_eq!(io_error(std::io::Error::from(std::io::ErrorKind::StorageFull)), DISK_FULL);
+        for local in ["http://127.0.0.1/", "http://192.168.1.1/", "http://[::1]/", "file:///c:/windows/win.ini", "nonsense"] {
+            assert_eq!(relay(local).0, 403, "{local}");
+        }
+        #[cfg(windows)]
+        assert!(uptime() > 0.0);
     }
 }

@@ -1,6 +1,6 @@
 // Fake hub for previewing the UI in a browser during development (and for the user guide screenshots).
 // Never bundled into the app: hub.ts only imports it when running outside Tauri in dev mode.
-import staffBoard from "./demo-assets/staff-board.png?url";
+import { art } from "./demo-art";
 import type { HubState, Item, Player, Settings } from "./hub";
 
 const now = () => Date.now() / 1000;
@@ -9,40 +9,51 @@ const rid = (c: string) => `${c.replace("/", "_")}-${Math.random().toString(16).
 const P = (p: Partial<Player> & { host: string }): Player => ({ online: true, synced: true, settings: S(), schedule: [], history: [], player: "Windows 1.1.0", pairing: "own", ...p });
 const R = (c: string) => `${c.replace("/", "_")}-4f1c09ab22de`;
 
+
+const ALL = ["ink/rings", "ink/cut", "ink/moon-run", "light/low-sun", "light/drift", "light/fold", "slow", "tide", "lobby/hello"];
+// The artwork behind each name, and the pictures in each playlist. The rest are web pages.
+const look: Record<string, string> = { "ink/rings": "rings", "ink/cut": "cut", "ink/moon-run": "moon", "light/low-sun": "sun", "light/drift": "drift", "light/fold": "fold", slow: "slow", tide: "tide" };
+const media: Record<string, string[]> = {
+  "ink/rings": ["01-rings.jpg"],
+  "ink/moon-run": ["01-moon.jpg", "02-cut.jpg"],
+  "light/low-sun": ["01-sun.jpg", "02-tide.jpg"],
+  "light/drift": ["01-drift.jpg"],
+  "light/fold": ["01-fold.jpg", "02-drift.jpg"],
+  tide: ["01-tide.jpg"],
+  "lobby/hello": ["01-hello.slide", "02-tonight.slide", "03-weather.link"],
+};
+const slot = (content: string, start: string, end: string, days = [0, 1, 2, 3, 4, 5, 6]) => ({ days, start, end, content, release: R(content) });
+const on = (content: string, showing = content) => ({ content, release: R(content), version: R(content), showing_content: showing });
+
 const hub: HubState = {
   now: now(),
   https: true,
   options_pin: false,
   fingerprint: "7A3F9C0E52B1D84466A0C2F19E7B3D5508C4A1E6F2B9D0377C5E8A41B6F02D93",
-  content: ["staff-board", "blue-spruce/specials", "lobby/welcome", "sunrise-cafe/breakfast", "sunrise-cafe/dinner", "harbor-grill/drinks", "harbor-grill/lunch"],
+  content: [...ALL].sort(),
   players: [
-    P({ host: "staff-room", label: "Staff room", group: "Back of house", location: "Kitchen break room", seen: now() - 4, ip: "10.20.4.31", uptime: 86400 * 3, content: "staff-board", release: R("staff-board"), version: R("staff-board"), showing_content: "staff-board", shot_at: now() - 50 }),
-    P({ host: "office-hall", label: "Office hallway", group: "Back of house", location: "Outside the office", seen: now() - 11, ip: "10.20.4.32", uptime: 86400 * 3, content: "staff-board", release: R("staff-board"), version: R("staff-board"), showing_content: "staff-board", shot_at: now() - 95 }),
-    P({ host: "bar-1", player: "Android 1.1.0", label: "Bar specials", group: "Blue Spruce Bar", seen: now() - 6, ip: "10.20.7.40", uptime: 86400, content: "blue-spruce/specials", release: R("blue-spruce/specials"), version: R("blue-spruce/specials"), settings: S({ rotate: 90 }) }),
-    P({
-      host: "cafe-1", player: "Raspberry Pi 1.1.0", label: "Sunrise Cafe host stand", group: "Sunrise Cafe", location: "Entrance", seen: now() - 8, ip: "10.20.6.12", uptime: 86400 * 5,
-      content: "sunrise-cafe/dinner", release: R("sunrise-cafe/dinner"), version: R("sunrise-cafe/dinner"), showing_content: "sunrise-cafe/breakfast",
-      schedule: [{ days: [0, 1, 2, 3, 4], start: "06:00", end: "11:00", content: "sunrise-cafe/breakfast", release: R("sunrise-cafe/breakfast") }, { days: [5, 6], start: "07:00", end: "13:00", content: "sunrise-cafe/breakfast", release: R("sunrise-cafe/breakfast") }],
-    }),
-    P({ host: "cafe-2", player: "Raspberry Pi 1.1.0", label: "Sunrise Cafe counter", group: "Sunrise Cafe", online: false, seen: now() - 7300, ip: "10.20.6.13", uptime: 3600, content: "sunrise-cafe/dinner", release: R("sunrise-cafe/dinner"), version: R("sunrise-cafe/dinner") }),
-    P({ host: "grill-menu-1", player: "web", web_code: "74RMGP3A", label: "Harbor Grill lunch", group: "Harbor Grill", location: "Above the host stand", seen: now() - 12, ip: "10.20.5.21", uptime: 86400 * 12, content: "harbor-grill/lunch", release: R("harbor-grill/lunch"), version: R("harbor-grill/lunch"), history: [{ release: "harbor-grill_lunch-11aa22bb33cc", content: "harbor-grill/lunch" }], settings: S({ zoom: 96 }) }),
-    P({ host: "grill-menu-2", player: "Android 1.1.0", label: "Harbor Grill drinks", group: "Harbor Grill", location: "Bar back wall", synced: false, seen: now() - 3, ip: "10.20.5.22", uptime: 86400 * 12, content: "harbor-grill/drinks", release: R("harbor-grill/drinks"), version: "harbor-grill_drinks-000000000000", override: true }),
-    P({ host: "grill-menu-3", seen: now() - 2, ip: "10.20.5.23", uptime: 600, player: "" }),
+    P({ host: "long-wall", label: "Long wall", group: "Ground floor", location: "Opposite the lifts", seen: now() - 4, ip: "192.0.2.31", uptime: 86400 * 12, ...on("light/low-sun"), history: [{ release: R("tide"), content: "tide" }], shot_at: now() - 22, schedule: [slot("tide", "07:00", "13:00"), slot("ink/moon-run", "19:20", "23:00")] }),
+    P({ host: "lift-2", label: "Lift 2", group: "Ground floor", online: false, seen: now() - 19000, ip: "192.0.2.32", uptime: 3600, ...on("light/drift"), schedule: [slot("slow", "06:00", "10:00")] }),
+    P({ host: "atrium", player: "Android 1.3.0", label: "Atrium", group: "Ground floor", seen: now() - 11, ip: "192.0.2.33", uptime: 86400 * 3, ...on("slow"), shot_at: now() - 95, schedule: [slot("light/drift", "06:10", "10:40"), slot("slow", "17:00", "21:00")] }),
+    P({ host: "north-stair", label: "North stair", group: "Ground floor", seen: now() - 6, ip: "192.0.2.34", uptime: 86400, ...on("ink/rings"), shot_at: now() - 40, schedule: [slot("ink/cut", "16:00", "21:30")] }),
+    P({ host: "workshop", player: "web", web_code: "74RMGP3A", label: "Workshop", group: "Out back", seen: now() - 12, ip: "192.0.2.21", uptime: 86400 * 5, ...on("ink/cut"), shot_at: now() - 31, settings: S({ zoom: 96 }), schedule: [slot("light/fold", "08:30", "12:15", [0, 1, 2, 3, 4])] }),
+    P({ host: "roof", player: "Raspberry Pi 1.3.0", label: "Roof", group: "Out back", seen: now() - 8, ip: "192.0.2.22", uptime: 86400 * 5, ...on("tide"), shot_at: now() - 50, schedule: [slot("ink/moon-run", "21:00", "02:00")] }),
+    P({ host: "gate", label: "Gate", group: "Out back", seen: now() - 3, ip: "192.0.2.23", uptime: 86400 * 2, ...on("light/fold"), override: true, shot_at: now() - 70 }),
+    P({ host: "darkroom", label: "Darkroom", seen: now() - 9, ip: "10.20.6.14", uptime: 86400 * 2, ...on("ink/moon-run"), shot_at: now() - 64, schedule: [slot("ink/rings", "10:00", "15:30")] }),
+    P({ host: "yard", label: "Yard", seen: now() - 5, ip: "10.20.6.15", uptime: 86400 * 12, ...on("light/drift"), settings: S({ rotate: 90 }), shot_at: now() - 18 }),
   ],
 };
 
-const swatch = (hue: number, text: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="hsl(${hue} 40% 34%)"/><text x="12" y="76" font-family="sans-serif" font-size="17" fill="#fff">${text}</text></svg>`;
-const media: Record<string, string[]> = {
-  "blue-spruce/specials": ["01-soup.svg", "02-pie.svg", "03-cake.svg"],
-  "sunrise-cafe/breakfast": ["01-pancakes.svg", "02-omelet.svg"],
-  "lobby/welcome": ["01-welcome.slide", "02-happy-hour.slide", "03-weather.link"],
+export const demoPage = async (name: string) => {
+  const url = await new Promise<string>(async (done) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.readAsDataURL(await art(look[name] ?? "slow")); });
+  return "data:text/html," + encodeURIComponent(`<body style="margin:0;height:100vh;background:url('${url}') center/cover">`);
 };
+
 const texts: Record<string, unknown> = {
-  "lobby/welcome/01-welcome.slide": { title: "Welcome in", text: "Glad you're here", background: "#12324a", color: "#ffffff", align: "center", clock: true },
-  "lobby/welcome/02-happy-hour.slide": { title: "Happy hour 3 to 6", text: "Half-price appetizers at the bar\nevery weekday", background: "#1d3b2a", color: "#f4efe4", align: "left", clock: false },
-  "lobby/welcome/03-weather.link": { url: "https://forecast.weather.gov/" },
-  "lobby/welcome/playlist.json": { items: [{ file: "01-welcome.slide", seconds: 8 }, { file: "02-happy-hour.slide", seconds: 12 }, { file: "03-weather.link", seconds: 30 }] },
+  "lobby/hello/01-hello.slide": { title: "Hello", text: "Come on in", background: "#ff5a36", color: "#1a0d08", align: "left", clock: true },
+  "lobby/hello/02-tonight.slide": { title: "Open late tonight", text: "Doors close at ten", background: "#123c2f", color: "#d9ffe9", align: "left", clock: false },
+  "lobby/hello/03-weather.link": { url: "https://forecast.weather.gov/" },
+  "lobby/hello/playlist.json": { items: [{ file: "01-hello.slide", seconds: 8 }, { file: "02-tonight.slide", seconds: 12 }, { file: "03-weather.link", seconds: 30 }] },
 };
 
 function items(): Item[] {
@@ -57,6 +68,15 @@ function items(): Item[] {
   }));
 }
 
+const q = new URLSearchParams(location.search);
+if (q.has("empty")) { hub.players = []; hub.content = []; }
+// Busy states for checking the layout: one of each, or a lot of screens.
+if (q.has("mixed")) {
+  Object.assign(hub.players[2], { synced: false });
+  Object.assign(hub.players[6], { content: undefined, release: undefined, version: undefined, showing_content: undefined, shot_at: undefined });
+}
+if (q.has("many")) hub.players = Array.from({ length: 40 }, (_, i) => ({ ...hub.players[i % 9], host: `s${i}`, label: `${hub.players[i % 9].label}${i > 8 ? ` ${Math.floor(i / 9) + 1}` : ""}` }));
+
 let token = "3f9c0a7be21d4c6e8a5f0b1d2e3c4a5b6c7d";
 
 export async function demo<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
@@ -70,13 +90,17 @@ export async function demo<T>(cmd: string, args: Record<string, unknown>): Promi
   }
   if (cmd === "setup_hub") return { url: "https://signage-hub:8443", ca: "", fingerprint: hub.fingerprint } as T;
   if (cmd === "api_bytes") {
-    if (path.startsWith("/api/shot")) return (await (await fetch(staffBoard)).arrayBuffer()) as T;
+    if (path.startsWith("/api/shot")) {
+      const p = hub.players.find((x) => x.host === new URLSearchParams(path.split("?")[1]).get("host"));
+      const tall = p && p.settings.rotate % 180 === 90;
+      return (await (await art(look[p?.showing_content ?? p?.content ?? ""] ?? "drift", tall ? 720 : 1280, tall ? 1280 : 720)).arrayBuffer()) as T;
+    }
     const q = new URLSearchParams(path.split("?")[1]);
     const text = texts[`${q.get("name")}/${q.get("path")}`];
     if (text) return new TextEncoder().encode(JSON.stringify(text)).buffer as T;
     if (/[.](slide|link|json)$/.test(q.get("path") ?? "")) throw "not found";
-    const file = decodeURIComponent(path.split("path=")[1] ?? "");
-    return new TextEncoder().encode(swatch(file.length * 37, file.replace(/^\d+-|\.svg$/g, ""))).buffer as T;
+    const file = q.get("path") ?? "";
+    return (await (await art(file.replace(/^\d+-|\..*$/g, ""))).arrayBuffer()) as T;
   }
   if (path === "/api/library") return { items: items() } as T;
   if (path === "/api/token") {
@@ -87,7 +111,7 @@ export async function demo<T>(cmd: string, args: Record<string, unknown>): Promi
   if (path === "/api/alert/clear") hub.alert = null;
   if (path === "/api/add") {
     if (hub.players.some((p) => p.host === body.host)) throw `${body.host} is already on the list`;
-    hub.players.push(P({ host: body.host, label: body.label, location: body.location, online: false }));
+    hub.players.push(P({ host: body.host, label: body.label, location: body.location, group: body.group || undefined, online: false }));
   }
   if (path === "/api/content/put") {
     if (!hub.content.includes(body.name)) hub.content.push(body.name);

@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.3.0 (2027-01-01)
+
+Windows release. Kestrel has a new look, and the hub, Kestrel Admin and the Windows player were checked from end to end.
+
+New design
+
+- **Now** shows every screen's name as big as the window allows, with what it's showing inside the letters. A screen that's offline is only lines.
+- **Day** shows what every screen plays through the day. Showing something now, or at set times, is one sentence you fill in.
+- A screen, or a piece of content, opens across the whole window. The library is laid edge to edge.
+- The player's setup, waiting and offline screens set the screen's name in raised lines you can read across a room.
+- New icons, drawn separately for small sizes. Kestrel Admin is white on blue and Kestrel Player is blue on white.
+
+Hub
+
+- A malformed unlock request, a huge Content-Length or a listing of screen tokens no longer stops the hub.
+- Permission is checked before a request's body is read, and one idle connection no longer holds up everyone else.
+- Wrong passwords and PINs sent at the same time each count toward the lockout.
+- Uploaded web pages are sandboxed, so they can't act as the person signed in to Kestrel Admin.
+- The hub renews its certificate while it runs. Before, it only did so at a restart.
+- An upload cut off by a restart is finished or undone at the next start.
+- Pushing to every screen carries on past one that fails, and says which.
+- Log lines have the date and leave out tokens. File names Windows can't store are refused with a reason.
+- The shared player token can add at most 500 screens.
+
+Kestrel Admin
+
+- Enter works in the message and PIN forms, and right-click menus work from the keyboard.
+- A library that doesn't load says so and can be tried again. Copy works on a hub without HTTPS.
+- When the hub can't be reached, the message says what to check, and it shows on every page.
+
+Windows player
+
+- The PC and display stay awake while the player runs.
+- Downloads are written to disk before they're used, so a power cut can't leave half a playlist. A full disk drops older copies, then says so on the screen.
+- A file that won't play, or a video that stalls, is skipped. If nothing plays, the screen says so.
+- A web link stays in its own window beside a notice, and stops when something else plays.
+- Errors say what to do: the hub is off, took too long, or has a certificate this screen doesn't trust.
+- Screenshots cover the whole display at any Windows scaling.
+- Arrow keys work on the PIN screen.
+- A screen that has a hub but can't reach it says so. Before, one that had never connected asked to be set up again.
+
 ## 1.2.1 (2026-12-13)
 
 Windows release

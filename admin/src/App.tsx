@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { allowPlayer, connect, setOptionsPin, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, revokePlayer, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type SetupResult } from "./hub";
+import { allowPlayer, connect, library, setOptionsPin, demoParam, existingHub, groupFingerprint, isWeb, playerToken, replaceToken, revokePlayer, setupHub, SIGNED_OUT, signOut, state, WRONG_PASSWORD, type HubState, type Item, type SetupResult } from "./hub";
 import { Library } from "./Library";
 import { AlertBanner, AlertComposer } from "./Alert";
 import { Screens } from "./Screens";
-import { ConfirmButton, Modal, Seg } from "./ui";
+import { Places, type View } from "./Foot";
+import { Stock } from "./picture";
+import { useFont, useWidth, widthOf } from "./type";
+import { Mark, ConfirmButton, CopyButton, Modal, Seg } from "./ui";
 import { version } from "../package.json";
-import lockupLight from "./brand/lockup-dark-on-light.svg";
-import lockupDark from "./brand/lockup-light-on-dark.svg";
 import "./App.css";
 
 const saved = (key: string) => {
@@ -238,44 +239,34 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
     }
   }
 
+  const [sky, width] = useWidth<HTMLElement>();
+  const font = useFont();
   return (
-    <main className="connect">
-      <aside className="connect-brand">
-        <img src={lockupDark} alt="Kestrel" height="28" />
-        <p className="connect-tagline">Every screen, one place.</p>
-        <p className="mono meta">v{version}</p>
-      </aside>
-      <form onSubmit={submit} className="connect-card" noValidate>
-        <h1 className="page-title">Sign in</h1>
-        <p className="copy-sm muted">{isWeb ? `Manage the screens on ${location.host}.` : "Sign in to your hub to manage your screens."}</p>
-        {!isWeb && (
-          <label className="field">
-            <span>Hub address</span>
-            <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="https://signage-hub:8443" autoFocus spellCheck={false} />
-          </label>
-        )}
-        <label className="field">
-          <span>Admin password</span>
-          <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} autoFocus={isWeb} />
-        </label>
-        {!isWeb && (
-          <details className="more" open={!!caPath}>
-            <summary>Hub certificate <em>for a hub that made its own</em></summary>
-            <div className="more-body">
-              <label className="field">
-                <span>Fingerprint or CA file</span>
-                <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="Fingerprint, or C:\Program Files\Kestrel\kestrel-ca.pem" spellCheck={false} />
-              </label>
-              <p className="hint">The fingerprint is in Settings in any signed-in Kestrel Admin. On the hub PC the CA file is in C:\Program Files\Kestrel.</p>
-            </div>
-          </details>
-        )}
+    <main ref={sky} className={`connect ${busy ? "busy" : ""}`}>
+      <h1 style={{ fontSize: font && width ? Math.min(Math.min(width * 0.94, width - 44) / widthOf("Kestrel"), innerHeight * 0.62) : 0 }}><span>Kestrel</span></h1>
+      <form onSubmit={submit} noValidate>
+        <p className="say">
+          {isWeb ? <>Open {location.host} </> : (
+            <>Open <input className="word" aria-label="Hub address" value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="https://signage-hub:8443" autoFocus={!saved("url")} spellCheck={false} />{" "}</>
+          )}
+          with <input className="word" type="password" aria-label="Admin password" placeholder="the password" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} autoFocus={isWeb || !!saved("url")} />{" "}
+          <button className="btn primary go" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        </p>
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         {!isWeb && (
-          <p className="copy-sm muted center">
-            First time? <button type="button" className="link" onClick={() => setSettingUp(true)}>Set up this PC as the hub</button>
-          </p>
+          <div className="connect-more">
+            <details className="more" open={!!caPath}>
+              <summary>Hub certificate</summary>
+              <div className="more-body">
+                <label className="field">
+                  <span>Fingerprint or CA file <em>for a hub that made its own certificate</em></span>
+                  <input value={caPath} onChange={(e) => setCaPath(e.target.value)} placeholder="Fingerprint, or C:\Program Files\Kestrel\kestrel-ca.pem" spellCheck={false} />
+                </label>
+                <p className="hint">The fingerprint is in Settings in any signed-in Kestrel Admin. On the hub PC the CA file is in C:\Program Files\Kestrel.</p>
+              </div>
+            </details>
+            <button type="button" className="tool" onClick={() => setSettingUp(true)}>Set up this PC as the hub</button>
+          </div>
         )}
       </form>
       {settingUp && <SetupHub onClose={() => setSettingUp(false)} onConnected={onConnected} />}
@@ -283,7 +274,6 @@ function Connect({ onConnected }: { onConnected: (s: HubState, url: string) => v
   );
 }
 
-type View = "screens" | "library";
 type Theme = "system" | "light" | "dark";
 
 /** Light, dark, or follow Windows. Remembered on this computer. */
@@ -302,13 +292,11 @@ applyTheme((saved("kestrel-theme") as Theme) || "system");
 function PlayerToken() {
   const [token, setToken] = useState<string | null | undefined>();
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const load = async (replace = false) => {
     if (busy) return;
     setBusy(true);
     setError("");
-    setCopied(false);
     try { setToken(await (replace ? replaceToken() : playerToken())); }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
@@ -319,7 +307,7 @@ function PlayerToken() {
       {token ? (
         <div className="copy-row">
           <code>{token}</code>
-          <button type="button" className="btn sm" disabled={busy} onClick={() => navigator.clipboard.writeText(token).then(() => setCopied(true), () => {})}>{copied ? "Copied" : "Copy"}</button>
+          <CopyButton text={token} disabled={busy} />
         </div>
       ) : token === null ? (
         <p className="hint">This hub was set up before Kestrel kept its token, so it can't show it. Make a new one to see it, then enter it on each screen.</p>
@@ -393,11 +381,11 @@ function OptionsPin({ hub, refresh }: { hub: HubState; refresh: () => Promise<vo
   return (
     <div className="field">
       <span>Screen options PIN <em>{hub.options_pin ? "set" : "off"}</em></span>
-      <div className="copy-row">
-        <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin} placeholder={hub.options_pin ? "New PIN" : "4 to 8 digits"} onChange={(e) => { setPin(e.target.value); setError(""); setSaved(""); }} />
-        <button type="button" className="btn sm" disabled={busy || !pin} onClick={() => save(pin)}>{hub.options_pin ? "Change" : "Set PIN"}</button>
+      <form className="copy-row" onSubmit={(e) => { e.preventDefault(); if (pin) save(pin); }}>
+        <input type="password" inputMode="numeric" aria-label="New PIN" autoComplete="new-password" maxLength={8} value={pin} placeholder={hub.options_pin ? "New PIN" : "4 to 8 digits"} onChange={(e) => { setPin(e.target.value); setError(""); setSaved(""); }} />
+        <button className="btn sm" disabled={busy || !pin}>{busy ? "Saving…" : hub.options_pin ? "Change" : "Set PIN"}</button>
         {hub.options_pin && <ConfirmButton className="btn sm" label="Remove" confirm="Click again to remove" disabled={busy} onConfirm={() => save("")} />}
-      </div>
+      </form>
       <p className="hint">Screens ask for this PIN before opening their options panel, where the hub connection can be changed. They check it themselves, so it holds while the hub is down.</p>
       {saved && <p className="hint">{saved}</p>}
       {error && <p className="error">{error}</p>}
@@ -408,7 +396,7 @@ function OptionsPin({ hub, refresh }: { hub: HubState; refresh: () => Promise<vo
 function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub: HubState; refresh: () => Promise<void>; onClose: () => void; onSignOut: () => void }) {
   const [theme, setTheme] = useState<Theme>((saved("kestrel-theme") as Theme) || "system");
   return (
-    <Modal title="Settings" onClose={onClose}>
+    <Modal title="Settings" first="[role=radio][aria-checked=true]" onClose={onClose}>
       <div className="modal-body">
         <Seg label="Theme" value={theme} onChange={(t) => { setTheme(t); applyTheme(t); }} options={[["system", "Match Windows"], ["light", "Light"], ["dark", "Dark"]]} />
         <div className="field">
@@ -418,7 +406,7 @@ function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub:
         {hub.fingerprint ? (
           <div className="field">
             <span>Certificate fingerprint <em>screens enter this under Hub certificate</em></span>
-            <div className="copy-row"><code>{groupFingerprint(hub.fingerprint)}</code><button type="button" className="btn sm" onClick={() => navigator.clipboard.writeText(hub.fingerprint ?? "").catch(() => {})}>Copy</button></div>
+            <div className="copy-row"><code>{groupFingerprint(hub.fingerprint)}</code><CopyButton text={hub.fingerprint} /></div>
             <p className="hint">For a USB stick or a Raspberry Pi, the CA file is at {url}/kestrel-ca.pem, and on the hub PC in C:\Program Files\Kestrel.</p>
           </div>
         ) : hub.https === false ? (
@@ -427,7 +415,7 @@ function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub:
         <PlayerToken />
         <ScreenTokens hub={hub} refresh={refresh} />
         <OptionsPin hub={hub} refresh={refresh} />
-        <p className="hint">Kestrel {version}</p>
+        <p className="hint made"><Mark />Kestrel {version}</p>
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
           <button type="button" className="btn primary" onClick={onClose}>Done</button>
@@ -439,12 +427,22 @@ function Settings({ url, hub, refresh, onClose, onSignOut }: { url: string; hub:
 
 function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; onSignOut: () => void }) {
   const [hub, setHub] = useState(initial);
-  const [view, setView] = useState<View>(demoParam("view") === "library" ? "library" : "screens");
-  const [lost, setLost] = useState(false);
+  const [view, setView] = useState<View>((demoParam("view") as View | null) ?? "now");
+  const [visit, setVisit] = useState(0); // choosing a section always lands on its front page
+  const [lost, setLost] = useState(demoParam("lost") !== null);
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [failed, setFailed] = useState("");
   const [composing, setComposing] = useState(demoParam("open") === "alert");
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState(demoParam("open") === "settings");
   const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
   const toastTimer = useRef<number>(undefined);
+  const toastBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = toastBox.current;
+    if (!box) return;
+    if (box.matches(":popover-open")) box.hidePopover();
+    if (toast) box.showPopover(); // shown again each time, so it lands above a dialog opened since
+  }, [toast]);
 
   const say = useCallback((text: string, err = false) => {
     setToast({ text, err });
@@ -464,7 +462,7 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
       if (!mounted.current || seq < refreshApplied.current) return;
       refreshApplied.current = seq;
       setHub(next);
-      setLost(false);
+      setLost(demoParam("lost") !== null);
     } catch (e) {
       if (!mounted.current || seq < refreshApplied.current) return;
       refreshApplied.current = seq;
@@ -474,51 +472,45 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
     }
   }, []);
 
+  const reload = useCallback(async () => {
+    try {
+      setItems(await library());
+      setFailed("");
+    } catch (e) {
+      setFailed(String(e));
+    }
+    refresh();
+  }, [refresh]);
+  // Pictures on Now and Day come from the library too, so it's kept current wherever you are.
+  useEffect(() => {
+    const load = () => library().then((list) => { setItems(list); setFailed(""); }, (e) => setFailed(String(e)));
+    load();
+    const t = setInterval(load, 10000);
+    return () => clearInterval(t);
+  }, []);
+
   useEffect(() => {
     mounted.current = true;
-    const t = setInterval(refresh, 5000);
-    return () => { mounted.current = false; clearInterval(t); };
+    let t = 0;
+    const poll = () => { t = window.setTimeout(() => refresh().finally(() => mounted.current && poll()), 5000); };
+    poll();
+    return () => { mounted.current = false; clearTimeout(t); };
   }, [refresh]);
 
+  const go = (v: View) => { setView(v); setVisit((n) => n + 1); scrollTo(0, 0); };
   return (
-    <>
-      <header className="bar">
-        <div className="bar-start">
-          <span className="logo" aria-label="Kestrel">
-            <img className="logo-light" src={lockupLight} alt="" height="24" />
-            <img className="logo-dark" src={lockupDark} alt="" height="24" />
-          </span>
-          <nav className="tabs" aria-label="Sections">
-            {(["screens", "library"] as View[]).map((v) => (
-              <button key={v} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
-                {v === "screens" ? "Screens" : "Library"}
-              </button>
-            ))}
-          </nav>
-        </div>
-        <div className="bar-actions">
-        <button className="btn alert-btn" onClick={() => setComposing(true)}>Message on screens</button>
-        <button className="icon-btn settings-btn" aria-label="Settings" title="Settings" onClick={() => setSettings(true)}>
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </button>
-        </div>
-      </header>
+    <Places.Provider value={{ view, go, message: () => setComposing(true), settings: () => setSettings(true) }}>
+      <Stock.Provider value={{ hub, items }}>
+        <AlertBanner hub={hub} refresh={refresh} say={say} />
+        {hub.https === false && <div className="banner" role="alert">This hub uses plain HTTP. The admin password and player tokens cross the network unencrypted, so anyone on the same network can read them. Use it only on a network you trust.</div>}
+        {lost && <div className="unseen lost" role="alert">Can't reach the hub at {url}. Screens keep showing their current content. Retrying every 5 seconds.</div>}
+        {view === "library" ? <Library key={visit} hub={hub} items={items} failed={failed} lost={lost} reload={reload} say={say} />
+          : <Screens key={visit} view={view} hub={hub} lost={lost} refresh={refresh} say={say} onAddContent={() => go("library")} />}
+      </Stock.Provider>
       {settings && <Settings url={url} hub={hub} refresh={refresh} onClose={() => setSettings(false)} onSignOut={onSignOut} />}
-    <div className="app">
-
-      <AlertBanner hub={hub} refresh={refresh} say={say} />
       {composing && <AlertComposer hub={hub} onClose={() => setComposing(false)} refresh={refresh} say={say} />}
-      {hub.https === false && <div className="banner" role="alert">This hub uses plain HTTP. The admin password and player tokens cross the network unencrypted, so anyone on the same network can read them. Use it only on a network you trust.</div>}
-      {lost && <div className="banner" role="alert">Can't reach the hub at {url}. Screens keep showing their current content. Retrying every 5 seconds.</div>}
-
-      {view === "screens" ? <Screens hub={hub} refresh={refresh} say={say} onLibrary={() => setView("library")} /> : <Library hub={hub} refresh={refresh} say={say} />}
-
-
-      <div className={`toast ${toast ? "show" : ""} ${toast?.err ? "err" : ""}`} role="status" aria-live="polite">
-        {toast?.text}
-      </div>
-    </div>
-    </>
+      <div ref={toastBox} popover="manual" className={`toast ${toast?.err ? "err" : ""}`} role="status" aria-live="polite">{toast?.text}</div>
+    </Places.Provider>
   );
 }
 
