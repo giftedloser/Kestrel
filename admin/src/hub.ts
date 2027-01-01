@@ -198,6 +198,32 @@ export const forgetPreviews = (name: string) => {
   previewChanges.dispatchEvent(new CustomEvent("change", { detail: name }));
 };
 
+/** Files dropped from Explorer, with everything inside any dropped folder. Call it during the drop event. */
+export async function droppedFiles(data: DataTransfer): Promise<{ list: File[]; folder: boolean }> {
+  const files = [...data.files];
+  const entries = [...data.items].map((i) => i.webkitGetAsEntry?.()).filter((e): e is FileSystemEntry => !!e);
+  if (!entries.some((e) => e.isDirectory)) return { list: files, folder: false };
+  const list: File[] = [];
+  // Paths read like a chosen folder's: "folder/sub/file". Loose items dropped together share one made-up folder.
+  const top = entries.length === 1 ? "" : "dropped";
+  const walk = async (entry: FileSystemEntry): Promise<void> => {
+    if (entry.isFile) {
+      const file = await new Promise<File>((ok, no) => (entry as FileSystemFileEntry).file(ok, no));
+      Object.defineProperty(file, "webkitRelativePath", { value: top + entry.fullPath.slice(top ? 0 : 1) });
+      list.push(file);
+      return;
+    }
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    for (;;) { // it hands over 100 at a time
+      const some = await new Promise<FileSystemEntry[]>((ok, no) => reader.readEntries(ok, no));
+      if (!some.length) return;
+      for (const e of some) await walk(e);
+    }
+  };
+  for (const e of entries) await walk(e);
+  return { list, folder: true };
+}
+
 export async function readFiles(list: File[], fromFolder: boolean): Promise<Upload[]> {
   return Promise.all(
     [...list].map(

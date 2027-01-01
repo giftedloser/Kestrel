@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { blankSlide, ItemThumb, LinkEditor, SlideEditor } from "./Editors";
 import {
-  act, deleteContent, demoParam, forgetPreviews, jsonUpload, putContent, readFiles, readJson, removeFile, uploadId,
+  act, deleteContent, demoParam, droppedFiles, forgetPreviews, jsonUpload, putContent, readFiles, readJson, removeFile, uploadId,
   type HubState, type Item, type PlaylistPlan, type Slide, type Upload,
 } from "./hub";
 import { Foot } from "./Foot";
@@ -17,6 +17,21 @@ const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+x
 const kindLabel = (i: Item) => (i.kind === "page" ? `Web page, ${i.files} files` : `Playlist, ${i.media.length} ${i.media.length === 1 ? "item" : "items"}`);
 const stamp = uploadId;
 
+/** Scripts and styles a page asks for that weren't picked with it. Without them it shows a blank screen. */
+function missingFiles(page: Upload, picked: Upload[]) {
+  const html = new TextDecoder().decode(Uint8Array.from(atob(page.data), (c) => c.charCodeAt(0)));
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const refs = [...doc.querySelectorAll("script[src], link[rel~=stylesheet][href]")].map((e) => e.getAttribute("src") ?? e.getAttribute("href") ?? "");
+  const have = new Set(picked.map((u) => u.path.toLowerCase()));
+  return refs.flatMap((ref) => {
+    try {
+      const url = new URL(ref, "http://page.invalid/");
+      const path = decodeURIComponent(url.pathname.slice(1));
+      return url.host === "page.invalid" && path && !have.has(path.toLowerCase()) ? [path] : [];
+    } catch { return []; }
+  });
+}
+
 /** Page folders retain their paths and PDFs; playlist PDFs become images. */
 async function prepareFiles(list: File[], folder: boolean, kind?: "playlist" | "page"): Promise<Upload[]> {
   if (kind === "page" && !list.some((f) => /\.html?$/i.test(f.name))) return readFiles(list, folder);
@@ -26,6 +41,8 @@ async function prepareFiles(list: File[], folder: boolean, kind?: "playlist" | "
     const entries = pages.filter((u) => /^index\.html?$/i.test(u.path));
     const entry = entries.length === 1 ? entries[0] : pages.length === 1 && !pages[0].path.includes("/") ? pages[0] : null;
     if (!entry) throw new Error("Choose a page folder with one index.html at its root, or a single HTML entry at its root. Nested-only and ambiguous HTML entries are unsupported.");
+    const missing = folder || kind ? [] : missingFiles(entry, out);
+    if (missing.length) throw new Error(`${entry.path} needs other files too, like ${missing[0]}. Use Choose folder and pick the whole folder it's in.`);
     // Retain the original name as an alias so links to it still work.
     if (entry.path !== "index.html") out.push({ ...entry, path: "index.html" });
     return out;
@@ -41,7 +58,7 @@ async function prepareFiles(list: File[], folder: boolean, kind?: "playlist" | "
 }
 
 /** Lets files dragged from Explorer land on an element; it gets an outline while they hover. */
-function useDrop(onFiles: (list: File[]) => void) {
+function useDrop(onFiles: (list: File[], folder: boolean) => void, onError: (why: string) => void) {
   const [over, setOver] = useState(false);
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
   return {
@@ -59,7 +76,7 @@ function useDrop(onFiles: (list: File[]) => void) {
         if (!hasFiles(e)) return;
         e.preventDefault();
         setOver(false);
-        if (e.dataTransfer.files.length) onFiles([...e.dataTransfer.files]);
+        droppedFiles(e.dataTransfer).then(({ list, folder }) => { if (list.length) onFiles(list, folder); }, () => onError("Couldn't read what you dropped. Use Choose folder instead."));
       },
     },
   };
@@ -87,10 +104,10 @@ function Pickers({ onPick, filesLabel = "Choose files", folderLabel = "Choose fo
 
 type Kind = "files" | "slide" | "link";
 
-function NewContent({ onClose, onNext, onDone, say, dropped, names }: { onClose: () => void; onNext: (name: string, kind: "slide" | "link") => void; onDone: (name: string) => void; say: Say; dropped?: File[]; names: string[] }) {
+function NewContent({ onClose, onNext, onDone, say, dropped, names }: { onClose: () => void; onNext: (name: string, kind: "slide" | "link") => void; onDone: (name: string) => void; say: Say; dropped?: { list: File[]; folder: boolean }; names: string[] }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<Kind>("files");
-  const [picked, setPicked] = useState<{ list: File[]; folder: boolean } | null>(dropped ? { list: dropped, folder: false } : null);
+  const [picked, setPicked] = useState<{ list: File[]; folder: boolean } | null>(dropped ?? null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -133,7 +150,7 @@ function NewContent({ onClose, onNext, onDone, say, dropped, names }: { onClose:
             <div className="row-actions start">
               <Pickers onPick={(list, folder) => { setPicked({ list, folder }); setError(""); }} />
             </div>
-            <p className="hint">{picked ? `${picked.list.length} ${picked.list.length === 1 ? "file" : "files"} selected${picked.folder ? " from a folder" : ""}.` : "You can also drag files onto the library. Reorder the playlist and set timing after you add it."}</p>
+            <p className="hint">{picked ? `${picked.list.length} ${picked.list.length === 1 ? "file" : "files"} selected${picked.folder ? " from a folder" : ""}.` : "For a web page, choose its whole folder. You can also drag files or a folder onto the library. Reorder the playlist and set timing after you add it."}</p>
           </div>
         )}
         {error && <p className="error" role="alert">{error}</p>}
@@ -204,7 +221,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
     }
   }
 
-  const drop = useDrop((l) => addFiles(l));
+  const drop = useDrop((l) => addFiles(l), (why) => say(why, true));
   const label = (f: string) => (/\.slide$/i.test(f) ? "Slide" : /\.link$/i.test(f) ? "Web link" : isVideo(f) ? "Video" : "Image");
 
   return (
@@ -485,13 +502,13 @@ export function Library({ hub, items, failed, lost, reload, say }: { hub: HubSta
   const back = useRef({ name: "", top: 0 });
   const [adding, setAdding] = useState(demoParam("open") === "new");
   const [creating, setCreating] = useState<{ name: string; kind: "slide" | "link" } | null>(demoParam("open") === "slide" ? { name: "lobby/welcome", kind: "slide" } : null);
-  const [dropped, setDropped] = useState<File[]>();
+  const [dropped, setDropped] = useState<{ list: File[]; folder: boolean }>();
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [previewing, setPreviewing] = useState<Item | null>(null);
   const [over, setOver] = useState("");
   const [query, setQuery] = useState("");
   const [table, width] = useWidth<HTMLDivElement>();
-  const drop = useDrop((l) => { setDropped(l); setAdding(true); });
+  const drop = useDrop((list, folder) => { setDropped({ list, folder }); setAdding(true); }, (why) => say(why, true));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !(e.target as HTMLElement).closest?.("input, textarea, select, dialog") && !document.querySelector("dialog[open]") && close();
     addEventListener("keydown", onKey);

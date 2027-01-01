@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1 (2027-01-01)
+
+- The hub's firewall rule allows every private network, not just the hub's own subnet. Since 1.2.0, screens and admins on another subnet or Wi-Fi couldn't reach the hub. Update the hub on its PC to apply it.
+- A web page folder can be dragged onto the library, with everything inside it. Choosing only the HTML file of a page that needs more files now says which are missing, instead of uploading a page that shows white.
+
 ## 1.3.0 (2027-01-01)
 
 Windows release. Kestrel has a new look, and the hub, Kestrel Admin and the Windows player were checked from end to end.

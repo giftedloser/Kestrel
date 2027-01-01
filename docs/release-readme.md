@@ -1,4 +1,4 @@
-# Kestrel 1.3.0
+# Kestrel 1.3.1
 
 Kestrel puts pictures, video, slides and web pages on any number of screens. The full walkthrough is in **Kestrel User Guide.pdf**, and **Quick setup** has a one-page card for each kind of setup: the hub, Windows, Raspberry Pi, Fire TV and Android TV, and smart TVs with no box. This file is the short version.
 
