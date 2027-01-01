@@ -14,6 +14,20 @@ struct Conn {
 #[derive(Default)]
 struct State(Mutex<Option<Conn>>);
 
+/// Why a request didn't get through, in words that say what to check.
+fn plain_error(e: &reqwest::Error) -> String {
+    let detail = format!("{e:?}");
+    if detail.contains("UnknownIssuer") || detail.contains("InvalidCertificate") || detail.contains("certificate") {
+        "This PC doesn't trust the hub's certificate. Open Hub certificate and enter the fingerprint shown when the hub was set up.".into()
+    } else if e.is_timeout() {
+        "The hub took too long to answer.".into()
+    } else if e.is_builder() {
+        "That isn't a hub address. It looks like https://signage-hub:8443.".into()
+    } else {
+        "Can't reach the hub. Check the address, that the hub is on, and that this PC is on the same network.".into()
+    }
+}
+
 async fn send(conn: &Conn, path: &str, body: Option<Value>) -> Result<Value, String> {
     let url = format!("{}{}", conn.url, path);
     let req = match body {
@@ -25,7 +39,7 @@ async fn send(conn: &Conn, path: &str, body: Option<Value>) -> Result<Value, Str
         .basic_auth("admin", Some(&conn.password))
         .send()
         .await
-        .map_err(|e| format!("Can't reach the hub: {e}"))?;
+        .map_err(|e| plain_error(&e))?;
     let status = res.status();
     let json: Value = res.json().await.unwrap_or(Value::Null);
     if status == 401 {
@@ -54,7 +68,7 @@ async fn hub_ca(url: &str, ca: &str) -> Result<Option<Vec<u8>>, String> {
     };
     // The download itself can't be trusted yet; the fingerprint check is what makes it safe.
     let probe = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
-    let res = probe.get(format!("{url}/kestrel-ca.pem")).send().await.map_err(|e| format!("Can't reach the hub: {e}"))?;
+    let res = probe.get(format!("{url}/kestrel-ca.pem")).send().await.map_err(|e| plain_error(&e))?;
     if !res.status().is_success() {
         return Err("This hub has no certificate of its own to check. Use its certificate file instead.".into());
     }

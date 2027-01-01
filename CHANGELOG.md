@@ -28,6 +28,7 @@ Kestrel Admin
 
 - Enter works in the message and PIN forms, and right-click menus work from the keyboard.
 - A library that doesn't load says so and can be tried again. Copy works on a hub without HTTPS.
+- When the hub can't be reached, the message says what to check, and it shows on every page.
 
 Windows player
 
@@ -38,6 +39,7 @@ Windows player
 - Errors say what to do: the hub is off, took too long, or has a certificate this screen doesn't trust.
 - Screenshots cover the whole display at any Windows scaling.
 - Arrow keys work on the PIN screen.
+- A screen that has a hub but can't reach it says so. Before, one that had never connected asked to be set up again.
 
 ## 1.2.1 (2026-12-13)
 

@@ -178,7 +178,7 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
     setRows(next);
   };
 
-  async function save(extra: Upload[] = [], order = rows, message = "Playlist order and timing saved. Push it to screens to show the change.") {
+  async function save(extra: Upload[] = [], order = rows, message = "Playlist order and timing saved. Send it to screens to show the change.") {
     setBusy("Saving…");
     try {
       const plan: PlaylistPlan = { items: order.map((r) => (r.seconds ? { file: r.file, seconds: r.seconds } : { file: r.file })) };
@@ -276,21 +276,21 @@ function PlaylistEditor({ item, say, reload }: { item: Item; say: Say; reload: (
           await putContent(item.name, [...files, jsonUpload(editing.file, slide)], false);
           forgetPreviews(item.name);
           setEditing(null);
-          say("Slide saved. Push it to screens to show the change.");
+          say("Slide saved. Send it to screens to show the change.");
           reload();
         }} />
       )}
       {adding === "slide" && (
         <SlideEditor name={item.name} onClose={() => setAdding(null)} onSave={async (slide, files) => {
           const file = `slide-${stamp()}.slide`;
-          await save([...files, jsonUpload(file, slide)], [...rows, { file }], "Slide added. Push it to screens to show it.");
+          await save([...files, jsonUpload(file, slide)], [...rows, { file }], "Slide added. Send it to screens to show it.");
           setAdding(null);
         }} />
       )}
       {adding === "link" && (
         <LinkEditor onClose={() => setAdding(null)} onSave={async (url) => {
           const file = `link-${stamp()}.link`;
-          await save([jsonUpload(file, { url })], [...rows, { file, seconds: 30 }], "Link added. Push it to screens to show it.");
+          await save([jsonUpload(file, { url })], [...rows, { file, seconds: 30 }], "Link added. Send it to screens to show it.");
           setAdding(null);
         }} />
       )}
@@ -438,7 +438,7 @@ function ItemRoom({ item, hub, reload, say, onDeleted, onClose, onPreview }: { i
           label={item.used_by.length ? "Can't delete while it's on a screen" : "Delete from library"}
           confirm="Click again to delete"
           disabled={item.used_by.length > 0}
-          title={item.used_by.length ? `Push other content to ${names(item.used_by)} first.` : ""}
+          title={item.used_by.length ? `Show something else on ${names(item.used_by)} first.` : ""}
           onConfirm={async () => {
             try {
               await deleteContent(item.name);

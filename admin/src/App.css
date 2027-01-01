@@ -33,7 +33,8 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; background: var(--bg); }
-html { overflow-y: scroll; }
+html { overflow-y: auto; scrollbar-gutter: stable; scrollbar-color: var(--rule) transparent; }
+html:has(.connect) { scrollbar-gutter: auto; }
 body { color: var(--ink); font: 500 15px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
 h1, h2, p, dl, dd, ol, ul { margin: 0; padding: 0; }
 ol, ul { list-style: none; }
@@ -320,6 +321,8 @@ input[type="color"] { width: 52px; height: 42px; padding: 4px; }
 .toast.err { background: #8e130e; color: #fff; }
 
 .banner { margin: 0 var(--side) 8px; padding: 12px 16px; background: var(--amber); color: #14161a; font-weight: 600; }
+/* A screen or an item has no sentence about the hub, so the notice shows there. */
+.lost:has(~ .room) { position: sticky; top: 0; z-index: 5; width: auto; height: auto; clip-path: none; white-space: normal; padding: 11px var(--side); background: var(--ink); color: var(--bg); font-weight: 600; }
 .alert-banner { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 0 var(--side) 8px; padding: 12px 16px; }
 .alert-banner div { display: grid; }
 .alert-banner .btn { border-color: currentColor; }

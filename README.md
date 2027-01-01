@@ -1,37 +1,47 @@
-<a href="https://loserlabs.dev/kestrel"><img src=".github/header.png" width="100%" alt="Kestrel: signage on your own hardware. Rust, TypeScript, Tauri. Windows, Android, Raspberry Pi." /></a>
+<a href="https://loserlabs.dev/kestrel"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/header-dark.png">
+  <img src=".github/header.png" width="100%" alt="Kestrel: signage on your own hardware. Rust, TypeScript, Tauri." />
+</picture></a>
 
 <p align="center">
-  <img alt="Status: stable" src="https://img.shields.io/badge/status-stable-EA3012?style=flat-square&labelColor=0A0B0D">
-  <a href="https://github.com/giftedloser/Kestrel/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/giftedloser/Kestrel?style=flat-square&label=release&color=EA3012&labelColor=0A0B0D"></a>
-  <img alt="Platform: Windows | Android | Pi" src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20%7C%20Pi-EA3012?style=flat-square&labelColor=0A0B0D">
-  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-EA3012?style=flat-square&labelColor=0A0B0D"></a>
-  <a href="https://loserlabs.dev/kestrel"><img alt="loserlabs.dev/kestrel" src="https://img.shields.io/badge/site-loserlabs.dev%2Fkestrel-EA3012?style=flat-square&labelColor=0A0B0D"></a>
+  <img alt="Status: stable" src="https://img.shields.io/badge/status-stable-2A2CF0?style=flat-square&labelColor=14161A">
+  <a href="https://github.com/giftedloser/Kestrel/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/giftedloser/Kestrel?style=flat-square&label=release&color=2A2CF0&labelColor=14161A"></a>
+  <img alt="Platform: Windows | Android | Pi" src="https://img.shields.io/badge/platform-Windows%20%7C%20Android%20%7C%20Pi-2A2CF0?style=flat-square&labelColor=14161A">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-2A2CF0?style=flat-square&labelColor=14161A"></a>
+  <a href="https://loserlabs.dev/kestrel"><img alt="loserlabs.dev/kestrel" src="https://img.shields.io/badge/site-loserlabs.dev%2Fkestrel-2A2CF0?style=flat-square&labelColor=14161A"></a>
 </p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screens-dark.jpg">
-  <img alt="The Kestrel admin app showing screens grouped by venue, each with a live screenshot" src="docs/images/screens-light.jpg">
+  <img alt="Kestrel Admin. Every screen's name fills the window, with what it's showing inside the letters. Lift 2 is offline, so its name is only lines." src="docs/images/screens-light.jpg">
 </picture>
 
 ## Why Kestrel
 
 Every signage tool I tried felt dated and locked down. I wanted one that was modern, easy to run, open to modding, and mine.
 
-Kestrel runs the TVs in your restaurant, bar, lobby, or break room. Upload a menu, pick the screens, press push. Every TV picks it up within 30 seconds and keeps playing it even if the Wi-Fi goes out. There's no cloud account and no monthly fee: the hub lives on one of your own PCs, and every screen talks only to it.
+Kestrel runs any number of screens from one app. Add something to show, say where and when, and every screen picks it up within 30 seconds. It keeps playing even if the network goes out. There's no cloud account and no monthly fee: the hub lives on one of your own PCs, and every screen talks only to it.
 
 ## What it does
 
-- **Put anything on a screen.** Images, videos, PDF menus, message slides you build in the app, live web pages, or a whole HTML page you made yourself. Mix them into a playlist and set how long each one stays up.
-- **Group screens by venue.** Screens show up on their own the first time they connect. Name them, group them, and push to one screen, a group, or all of them at once.
-- **Schedule the day.** Breakfast menu until 11 on weekdays, happy hour from 3 to 6. Schedules keep running when the network doesn't.
-- **See what every TV is showing.** Each screen sends a screenshot every 2 minutes, or right away when you ask.
-- **Break in with a message.** One button puts an emergency alert, a notice, or an info banner over every screen until you clear it.
-- **Fix a TV from the couch.** Press <kbd>O</kbd> or the remote's Menu button on any screen for its status, display settings, Wi-Fi, and hub connection.
-- **Undo a bad push.** Every screen keeps the two versions before the current one, and rolling back is one click.
+- **Put anything on a screen.** Images, videos, PDFs, message slides you build in the app, live web pages, or a whole HTML page you made yourself. Mix them into a playlist and set how long each one stays up.
+- **See every screen at once.** Each name holds the picture that screen last sent. They send one every 2 minutes, or right away when you ask.
+- **Say it in a sentence.** Show *this* on *that screen*, a group, or all of them, from now on or at set times.
+- **Schedule the week.** Screens switch on their own clock, so schedules keep running when the network doesn't.
+- **Break in with a message.** An emergency covers the whole screen. A notice or info message sits along one edge while everything keeps playing.
+- **Fix a screen where it stands.** Press <kbd>O</kbd> or the remote's Menu button for its status, display settings, Wi-Fi, and hub connection.
+- **Go back.** Every screen keeps the two versions before the current one, and going back is one click.
 
-| Schedules | Display settings | On the TV |
-| --- | --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/detail-schedule-dark.jpg"><img alt="A screen's schedule" src="docs/images/detail-schedule-light.jpg"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/detail-display-dark.jpg"><img alt="Display settings for orientation, resolution, fit, and zoom" src="docs/images/detail-display-light.jpg"></picture> | <img alt="The options panel on a TV" src="docs/images/panel-display.jpg"> |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/day-dark.jpg">
+  <img alt="Day: what every screen plays from midnight to midnight, with a line at the time now" src="docs/images/day-light.jpg">
+</picture>
+
+| One screen | The library |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screen-dark.jpg"><img alt="One screen filling the window, with its day underneath" src="docs/images/screen-light.jpg"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/library-dark.jpg"><img alt="The library, laid edge to edge" src="docs/images/library-light.jpg"></picture> |
+| **A screen waiting for something to show** | **The options panel on a screen** |
+| <img alt="A new screen showing its own name in raised lines" src="docs/images/player.jpg"> | <img alt="The options panel open over what's playing" src="docs/images/panel-display.jpg"> |
 
 ## How it works
 
@@ -40,11 +50,11 @@ Kestrel runs the TVs in your restaurant, bar, lobby, or break room. Upload a men
   <img alt="Kestrel Admin manages the hub. Players on every TV check in with the hub every 30 seconds." src="docs/images/how-it-works-light.png">
 </picture>
 
-The hub is built into Kestrel Admin, so there's nothing extra to install. Screens only ever connect out to the hub, which means no ports to open on the TVs. The hub also serves a browser version of the admin at `/admin/` and a web player for smart TVs at `/p/<code>`.
+The hub is built into Kestrel Admin, so there's nothing extra to install. Screens only ever connect out to the hub, which means no ports to open on them. The hub also serves a browser version of the admin at `/admin/` and a web player for smart TVs at `/p/<code>`.
 
 ## Install
 
-Installers are on the [Releases page](https://github.com/giftedloser/kestrel/releases). A release contains:
+Installers are on the [Releases page](https://github.com/giftedloser/kestrel/releases). The newest Windows installers are in the latest release. Android, Raspberry Pi, and the setup cards stay at their last release until they change:
 
 | File | What it's for |
 | --- | --- |
@@ -59,7 +69,7 @@ Then:
 
 1. Install Kestrel Admin on a PC that stays on, and choose **Set up this PC as the hub**.
 2. Set up each TV with its one-page quick setup card.
-3. Add content under **Library**, then push it under **Screens**.
+3. Add something in **Library**, then show it from **Day**.
 
 The [user guide](docs/Kestrel%20User%20Guide.pdf) covers the rest, from schedules to troubleshooting. [CHANGELOG.md](CHANGELOG.md) lists what's new in each release.
 
@@ -105,18 +115,19 @@ To run the hub on a Linux server, build the admin app there and run `kestrel-adm
 | `player-app/` | Kestrel Player. `src/lib.rs` handles check-ins, downloads, schedules, and screenshots. `src/stage.html` draws the screen and the options panel, and the hub serves it as the web player too. `android/` holds the Android TV pieces. |
 | `player/` | The Raspberry Pi installer. |
 | `setup-pi.sh` | Builds and installs the player on a Raspberry Pi in one step. |
-| `docs/` | The user guide, the quick setup cards, the release README, and images. Their HTML sources are in `docs/guide`; `docs/guide/build.ps1` prints them to PDF. |
+| `docs/` | The user guide, the quick setup cards, the release README, images, and the icons and key art in `brand/`. Their HTML sources are in `docs/guide`; `docs/guide/build.ps1` prints them to PDF. |
 | `test_kestrel.py` | The hub test suite. |
 
 ## Security
 
-Kestrel was audited and hardened in November 2026:
+Kestrel was audited and hardened in November 2026, and again in December:
 
 1. The hub runs as a low-privilege service from Program Files, and its data folder is locked to Administrators and that service.
 2. New hubs use HTTPS with their own certificate. Screens trust it by fingerprint. Plain HTTP is an explicit choice with a warning.
 3. Each screen gets its own revocable token, and the admin password is stored with Argon2id.
 4. The hub's firewall rule only allows the local subnet on private and domain networks.
 5. An optional PIN locks the options panel on each screen.
+6. Uploaded web pages run in a sandbox, apart from the admin.
 
 Dependencies are audited weekly. Report a vulnerability privately through **Security → Report a vulnerability**.
 

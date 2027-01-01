@@ -503,7 +503,7 @@ function Shell({ initial, url, onSignOut }: { initial: HubState; url: string; on
       <Stock.Provider value={{ hub, items }}>
         <AlertBanner hub={hub} refresh={refresh} say={say} />
         {hub.https === false && <div className="banner" role="alert">This hub uses plain HTTP. The admin password and player tokens cross the network unencrypted, so anyone on the same network can read them. Use it only on a network you trust.</div>}
-        {lost && <div className="unseen" role="alert">Can't reach the hub at {url}. Screens keep showing their current content. Retrying every 5 seconds.</div>}
+        {lost && <div className="unseen lost" role="alert">Can't reach the hub at {url}. Screens keep showing their current content. Retrying every 5 seconds.</div>}
         {view === "library" ? <Library key={visit} hub={hub} items={items} failed={failed} lost={lost} reload={reload} say={say} />
           : <Screens key={visit} view={view} hub={hub} lost={lost} refresh={refresh} say={say} onAddContent={() => go("library")} />}
       </Stock.Provider>

@@ -212,6 +212,14 @@ fn read_json(path: &Path) -> Value {
     fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
 }
 
+/// True once this screen has been given a hub, whether or not it can reach it.
+fn has_hub(home: &Path) -> bool {
+    std::env::var("KESTREL_SERVER").is_ok_and(|v| !v.trim().is_empty())
+        || read_connection(home).is_ok_and(|c| c["server"].as_str().is_some_and(|v| !v.trim().is_empty()))
+        || fs::read_to_string(std::env::var("KESTREL_ENV_FILE").unwrap_or_else(|_| "/etc/kestrel/agent.env".into()))
+            .is_ok_and(|t| t.lines().any(|l| l.trim().strip_prefix("KESTREL_SERVER=").is_some_and(|v| !v.trim().is_empty())))
+}
+
 // Connection settings must not silently become empty when a read or parse fails.
 fn read_connection(home: &Path) -> Result<Value, String> {
     read_saved_object(&home.join("config.json"), "hub settings")
@@ -771,7 +779,7 @@ pub fn manifest(home: &Path, host: &str) -> Value {
         "pin": state["options_pin"].is_object(),
         "pages": PAGE_PORT.get().map(|p| format!("http://127.0.0.1:{p}/")),
         // The running app already knows; tests and first start read the settings.
-        "setup": SHARED.get().map_or_else(|| Config::load(home).is_err(), |sh| sh.cfg.lock().unwrap().is_none()),
+        "setup": SHARED.get().is_none_or(|sh| sh.cfg.lock().unwrap().is_none()) && !has_hub(home),
     })
 }
 

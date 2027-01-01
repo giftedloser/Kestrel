@@ -1,6 +1,6 @@
-# Kestrel 1.2.0
+# Kestrel 1.3.0
 
-Kestrel runs menu and info screens. The full walkthrough is in **Kestrel User Guide.pdf**, and **Quick setup** has a one-page card for each kind of setup: the hub, Windows, Raspberry Pi, Fire TV and Android TV, and smart TVs with no box. This file is the short version.
+Kestrel puts pictures, video, slides and web pages on any number of screens. The full walkthrough is in **Kestrel User Guide.pdf**, and **Quick setup** has a one-page card for each kind of setup: the hub, Windows, Raspberry Pi, Fire TV and Android TV, and smart TVs with no box. This file is the short version.
 
 - **Windows** holds two installers.
   - **Kestrel Admin** is the app you manage everything from. The hub is built into it.
@@ -15,7 +15,7 @@ Kestrel runs menu and info screens. The full walkthrough is in **Kestrel User Gu
 3. Set up screens:
    - **Player box** (Windows, Pi, Fire TV, or Android TV): install the player, press **O** or the remote's **Menu** button, open **Hub**, and enter the hub address, player token, and certificate fingerprint.
    - **Any smart TV**: add the screen in the admin app, choose **Get web player link**, and open that link in the TV's browser.
-4. Add content under **Library**, then push it to screens under **Screens**.
+4. Add something in **Library**, then show it from **Day**.
 
 Screens download everything they show and keep playing through network or hub outages. Back up the hub's data folder and you've backed up the whole system.
 
