@@ -125,7 +125,7 @@ Kestrel was audited and hardened in November 2026, and again in December:
 1. The hub runs as a low-privilege service from Program Files, and its data folder is locked to Administrators and that service.
 2. New hubs use HTTPS with their own certificate. Screens trust it by fingerprint. Plain HTTP is an explicit choice with a warning.
 3. Each screen gets its own revocable token, and the admin password is stored with Argon2id.
-4. The hub's firewall rule only allows the local subnet on private and domain networks.
+4. The hub's firewall rule allows private network addresses only, so screens on other subnets and Wi-Fi can connect.
 5. An optional PIN locks the options panel on each screen.
 6. Uploaded web pages run in a sandbox, apart from the admin.
 
