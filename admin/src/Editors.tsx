@@ -142,11 +142,11 @@ export function SlideEditor({ initial, name, onSave, onClose }: { initial?: Slid
         <div className="slide-stage"><SlidePreview slide={slide} name={name} images={local} /></div>
         <label className="field">
           <span>Headline</span>
-          <input value={slide.title} onChange={(e) => { set({ title: e.target.value }); setError(""); }} placeholder="Happy hour 3 to 6" maxLength={80} autoFocus />
+          <input value={slide.title} onChange={(e) => { set({ title: e.target.value }); setError(""); }} placeholder="Open late tonight" maxLength={80} autoFocus />
         </label>
         <label className="field">
           <span>Text <em>optional</em></span>
-          <textarea rows={2} value={slide.text} onChange={(e) => set({ text: e.target.value })} placeholder="Half-price appetizers at the bar" maxLength={240} />
+          <textarea rows={2} value={slide.text} onChange={(e) => set({ text: e.target.value })} placeholder="Doors close at ten" maxLength={240} />
         </label>
         <div className="two">
           <label className="field">
@@ -207,7 +207,7 @@ export function LinkEditor({ onSave, onClose }: { onSave: (url: string) => Promi
   return (
     <Modal title="Add a web link" onClose={onClose}>
       <form className="modal-body" onSubmit={submit} noValidate>
-        <p className="copy-sm muted">Screens show the page live, so they need internet access. Some sites refuse to be shown inside other apps. Published Google Slides and most weather and dashboard pages work.</p>
+        <p className="copy-sm muted">Screens show the page live, so they need internet access. On a smart TV's browser some sites refuse to appear. Published Google Slides and most weather and dashboard pages work everywhere.</p>
         <label className="field">
           <span>Web address</span>
           <input value={url} onChange={(e) => { setUrl(e.target.value); setError(""); }} placeholder="https://" autoFocus spellCheck={false} inputMode="url" />
