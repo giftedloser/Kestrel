@@ -27,14 +27,50 @@ mod tls_tests {
         // USERDNSDOMAIN, so the domain name can only come from this certificate.
         let mut names = hub_names().0;
         names.insert(1, "signage-hub.corp.example".into());
-        issue_hub_cert(&tls, &ca, &ca_key, &names, 1).unwrap();
-        refresh_tls(&data, &json!({ "tls_generated": true, "cert": made["cert"] }));
+        issue_hub_cert(&tls, &ca, &ca_key, &names, &["127.0.0.1".into(), "192.0.2.77".into()], 1).unwrap();
+        assert!(refresh_tls(&data, &json!({ "tls_generated": true, "cert": made["cert"] })));
         let chain = X509::stack_from_pem(&fs::read(tls.join("hub.pem")).unwrap()).unwrap();
         let renewed = &chain[0];
         assert!(renewed.not_after() > Asn1Time::days_from_now(REISSUE_DAYS).unwrap(), "renewed");
         assert!(renewed.verify(&ca.public_key().unwrap()).unwrap(), "signed by the same CA");
         let dns: Vec<String> = renewed.subject_alt_names().unwrap().iter().filter_map(|n| n.dnsname().map(str::to_string)).collect();
         for name in names { assert!(dns.contains(&name), "{name} missing from {dns:?}"); }
+        let ips: Vec<Vec<u8>> = renewed.subject_alt_names().unwrap().iter().filter_map(|n| n.ipaddress().map(<[u8]>::to_vec)).collect();
+        assert!(ips.contains(&vec![192, 0, 2, 77]), "an address it covered before stays covered");
+        assert!(!refresh_tls(&data, &json!({ "tls_generated": true, "cert": made["cert"] })), "nothing to do the second time");
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    /// One client that connects and says nothing must not hold up the next one, and a replaced certificate
+    /// is used without a restart.
+    #[test]
+    fn a_silent_client_holds_nobody_up_and_certificates_swap_live() {
+        let data = std::env::temp_dir().join(format!("kestrel-silent-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let cfg = generate_tls(&data).unwrap();
+        let server = Arc::new(tiny_http::Server::https("127.0.0.1:0", ssl_config(&cfg).unwrap()).unwrap());
+        let addr = server.server_addr().to_ip().unwrap();
+        let answering = server.clone();
+        std::thread::spawn(move || for req in answering.incoming_requests() { let _ = req.respond(tiny_http::Response::from_string("ok")); });
+        let serial = || {
+            let tcp = std::net::TcpStream::connect(addr).unwrap();
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut client = openssl::ssl::SslConnector::builder(openssl::ssl::SslMethod::tls()).unwrap();
+            client.set_verify(openssl::ssl::SslVerifyMode::NONE);
+            let mut tls = client.build().configure().unwrap().verify_hostname(false).connect("localhost", tcp).expect("handshake while another client is silent");
+            tls.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+            let mut reply = [0u8; 12];
+            tls.read_exact(&mut reply).unwrap();
+            assert_eq!(&reply, b"HTTP/1.1 200");
+            tls.ssl().peer_certificate().unwrap().serial_number().to_bn().unwrap().to_hex_str().unwrap().to_string()
+        };
+        let _silent: Vec<_> = (0..8).map(|_| std::net::TcpStream::connect(addr).unwrap()).collect();
+        let first = serial();
+        let tls = data.join("tls");
+        let ca = X509::from_pem(&fs::read(tls.join("ca.pem")).unwrap()).unwrap();
+        let ca_key = PKey::private_key_from_pem(&fs::read(tls.join("ca.key")).unwrap()).unwrap();
+        issue_hub_cert(&tls, &ca, &ca_key, &hub_names().0, &hub_names().1, 30).unwrap();
+        server.replace_certificate(ssl_config(&cfg).unwrap()).unwrap();
+        assert_ne!(serial(), first, "the next connection gets the new certificate");
         fs::remove_dir_all(data).unwrap();
     }
 
@@ -147,8 +183,19 @@ fn over_limit(failures: &Mutex<HashMap<String, (u32, f64)>>, ip: &str) -> bool {
 
 fn count_failure(failures: &Mutex<HashMap<String, (u32, f64)>>, ip: &str) {
     failures.lock().unwrap_or_else(PoisonError::into_inner).entry(ip.to_string()).or_insert((0, now())).0 += 1;
-    std::thread::sleep(std::time::Duration::from_millis(700)); // slow down guessing
 }
+
+const LOCKED_OUT: &[u8] = br#"{"error":"Too many wrong passwords. Wait 5 minutes and try again."}"#;
+const GUESS_DELAY: std::time::Duration = std::time::Duration::from_millis(700); // slow down guessing
+
+/// How a password or PIN check went.
+#[derive(PartialEq, Debug)]
+enum Guess {
+    Right,
+    Wrong,
+    LockedOut,
+}
+const MAX_SCREENS: usize = 500; // a shared token that leaks can fill the list no further than this
 const MAX_CONNECTIONS: usize = 256; // requests served at once; more get a busy reply. Downloads stream, so each one is cheap.
 const STREAM_FILE: &str = "x-kestrel/file"; // route() reply type meaning "stream the file at this path"
 const STREAM_ZIP: &str = "x-kestrel/zip";
@@ -333,6 +380,14 @@ fn valid_name(n: &str) -> bool {
     (1..=2).contains(&parts.len()) && parts.iter().all(|p| part_ok(p, 63))
 }
 
+/// A name Windows would change or refuse: it drops a dot or space at the end, and a few names are devices.
+fn windows_refuses(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    part.ends_with(['.', ' ']) || part.chars().any(|c| c.is_control() || "<>\"|?*".contains(c))
+        || ["con", "prn", "aux", "nul"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.ends_with(|c: char| c.is_ascii_digit() && c != '0'))
+}
+
 /// A relative file path inside a content folder. No absolute paths, no "..", no drive letters.
 fn safe_rel(path: &str) -> Res<String> {
     let norm = path.replace('\\', "/");
@@ -340,6 +395,31 @@ fn safe_rel(path: &str) -> Res<String> {
         return Err(format!("bad file path {path:?}"));
     }
     Ok(norm)
+}
+
+/// Finishes what an upload or snapshot left behind when the PC or the hub stopped in the middle of it: puts
+/// the previous copy back if the new one never landed, then clears the leftovers.
+fn recover_uploads(data: &Path) {
+    let id = |name: &str, end: &str| name.strip_prefix("upload-").and_then(|n| n.strip_suffix(end)).filter(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string);
+    let names: Vec<String> = fs::read_dir(data).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    for stamp in names.iter().filter_map(|n| id(n, ".json")) {
+        let (swap, old) = (data.join(format!("upload-{stamp}.json")), data.join(format!("upload-{stamp}-old")));
+        let name = fs::read(&swap).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| s(&v["name"])).filter(|n| valid_name(n));
+        let Some(name) = name else { continue };
+        let dest = data.join("content").join(&name);
+        if old.is_dir() && !dest.exists() {
+            match fs::rename(&old, &dest) {
+                Ok(()) => log(data, &format!("an upload to {name} was cut off, so the previous copy is back")),
+                Err(e) => { log(data, &format!("couldn't put {name} back from {}: {e}", old.display())); continue }
+            }
+        }
+        let _ = fs::remove_dir_all(&old);
+        let _ = fs::remove_file(&swap);
+    }
+    for stamp in names.iter().filter_map(|n| id(n, "")) { let _ = fs::remove_dir_all(data.join(format!("upload-{stamp}"))); }
+    for e in fs::read_dir(data.join("releases")).into_iter().flatten().flatten() {
+        if e.path().extension().is_some_and(|x| x == "tmp") { let _ = fs::remove_file(e.path()); }
+    }
 }
 
 fn is_media(name: &str) -> bool {
@@ -439,6 +519,7 @@ pub struct Hub {
     token_hash: Mutex<String>, // replaced by New token in Settings
     lock: Mutex<()>, // ponytail: one lock around state.json, fine for dozens of screens
     content_lock: Mutex<()>, // content folder writes, so a big upload doesn't hold up check-ins
+    guessing: Mutex<()>, // one password or PIN check at a time
     failures: Mutex<HashMap<String, (u32, f64)>>, // failed sign-ins per address: count, first failure
     pin_failures: Mutex<HashMap<String, (u32, f64)>>, // wrong web player PINs per address, kept apart so they never lock out admins
     tls: bool,
@@ -464,6 +545,19 @@ struct Reply {
     ctype: &'static str,
     body: Vec<u8>,
     headers: Vec<(&'static str, String)>,
+}
+
+/// For library pages shown by the web player. No allow-same-origin: content never acts as the hub.
+const CONTENT_SANDBOX: &str = "sandbox allow-scripts allow-forms allow-popups";
+const PAGE_KEYS: &str = include_str!("../../../player-app/src/page-keys.js");
+
+/// Adds the script that hands the player's own keys back to it. After the doctype, so the page keeps its layout mode.
+fn with_page_keys(page: &[u8]) -> Vec<u8> {
+    let start = if page.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
+    let head: String = page[start..].iter().take(512).map(|b| b.to_ascii_lowercase() as char).collect();
+    let blank = head.len() - head.trim_start().len();
+    let at = start + if head.trim_start().starts_with("<!doctype") { head[blank..].find('>').map_or(0, |i| blank + i + 1) } else { 0 };
+    [&page[..at], b"<script>", PAGE_KEYS.as_bytes(), b"</script>", &page[at..]].concat()
 }
 
 const SESSION_SECS: f64 = 12.0 * 3600.0;
@@ -512,14 +606,15 @@ impl Hub {
         };
         fs::create_dir_all(data.join("content")).map_err(|e| e.to_string())?;
         fs::create_dir_all(data.join("releases")).map_err(|e| e.to_string())?;
+        recover_uploads(&data);
         let tokens_path = data.join("player-tokens.json");
         let tokens = match fs::read(&tokens_path) {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().filter(|t| t.as_object().is_some_and(|o| o.values().all(Value::is_object)))
                 .ok_or_else(|| format!("Can't read {}. The original is preserved. Restore a valid copy, or remove it and pair every screen again.", tokens_path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
             Err(e) => return Err(format!("Can't read {}: {e}", tokens_path.display())),
         };
-        Ok(Hub { data, tokens: Mutex::new(tokens), password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), failures: Mutex::new(HashMap::new()), pin_failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
+        Ok(Hub { data, tokens: Mutex::new(tokens), password: Mutex::new(password), verified: Mutex::new(None), verify_key: random_hex(32), token_hash: Mutex::new(token_hash), lock: Mutex::new(()), content_lock: Mutex::new(()), guessing: Mutex::new(()), failures: Mutex::new(HashMap::new()), pin_failures: Mutex::new(HashMap::new()), tls, cache: Mutex::new((Some(state), 0.0)), sessions: Mutex::new(HashMap::new()), preview_keys: Mutex::new(HashMap::new()), assets })
     }
 
     fn config(&self) -> Value {
@@ -546,20 +641,25 @@ impl Hub {
         Ok(token)
     }
 
+    fn password_tag(&self, password: &str) -> String {
+        sha256(format!("{}\0{password}", self.verify_key).as_bytes())
+    }
+
+    fn already_verified(&self, password: &str) -> bool {
+        self.verified.lock().unwrap_or_else(PoisonError::into_inner).as_deref().is_some_and(|t| same(t, &self.password_tag(password)))
+    }
+
     /// Checks the admin password. A legacy SHA-256 match is accepted this once, and the password is
     /// rehashed with Argon2id and this install's salt, and saved, before the reply goes out.
     fn password_ok(&self, password: &str) -> bool {
         if password.is_empty() { return false }
-        let tag = sha256(format!("{}\0{password}", self.verify_key).as_bytes());
-        if self.verified.lock().unwrap_or_else(PoisonError::into_inner).as_deref().is_some_and(|t| same(t, &tag)) {
-            return true;
-        }
+        if self.already_verified(password) { return true }
         let current = self.password.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let ok = match current {
             Password::Argon2(phc) => argon2_matches(password, &phc),
             Password::LegacySha256(hex) => same(&sha256(password.as_bytes()), &hex) && self.upgrade_password(password),
         };
-        if ok { *self.verified.lock().unwrap_or_else(PoisonError::into_inner) = Some(tag) }
+        if ok { *self.verified.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.password_tag(password)) }
         ok
     }
 
@@ -678,23 +778,30 @@ impl Hub {
         if t["revoked"].as_bool() == Some(true) { "revoked" } else if t["sha256"].is_string() { "own" } else if t["pending"].is_string() { "pairing" } else { "shared" }
     }
 
-    /// Too many wrong passwords from one address in the last few minutes.
-    fn locked_out(&self, ip: &str) -> bool {
-        over_limit(&self.failures, ip)
-    }
-
-    fn failed(&self, ip: &str) {
+    /// Checks a password from this address. Only one new password is worked on at a time and its result is
+    /// counted before the next starts, so guesses sent together can't slip past the limit.
+    fn try_password(&self, ip: &str, password: &str) -> Guess {
+        if over_limit(&self.failures, ip) { return Guess::LockedOut }
+        if self.already_verified(password) { return Guess::Right }
+        let turn = self.guessing.lock().unwrap_or_else(PoisonError::into_inner);
+        if over_limit(&self.failures, ip) { return Guess::LockedOut }
+        if self.password_ok(password) { return Guess::Right }
         count_failure(&self.failures, ip);
+        drop(turn);
+        std::thread::sleep(GUESS_DELAY);
+        Guess::Wrong
     }
 
-    /// Too many wrong web player PINs from one address. A separate count from passwords, so wrong PINs on a
-    /// screen never lock admins out of signing in from the same address.
-    fn pin_locked_out(&self, ip: &str) -> bool {
-        over_limit(&self.pin_failures, ip)
-    }
-
-    fn pin_failed(&self, ip: &str) {
+    /// Checks a web player PIN the same way. A separate count from passwords, so wrong PINs on a screen never
+    /// lock admins out of signing in from the same address.
+    fn try_pin(&self, ip: &str, pin: &str) -> Guess {
+        let turn = self.guessing.lock().unwrap_or_else(PoisonError::into_inner);
+        if over_limit(&self.pin_failures, ip) { return Guess::LockedOut }
+        if !self.options_pin().is_object() || self.options_pin_ok(pin) { return Guess::Right }
         count_failure(&self.pin_failures, ip);
+        drop(turn);
+        std::thread::sleep(GUESS_DELAY);
+        Guess::Wrong
     }
 
     fn cookie_flags(&self) -> &'static str {
@@ -857,7 +964,12 @@ impl Hub {
                     status: 200,
                     ctype: if key.ends_with(".html") { "text/html; charset=utf-8" } else if key.ends_with(".mjs") { "text/javascript" } else { mime(&key) },
                     body: body.clone(),
-                    headers: vec![("Cache-Control", if key.starts_with("/assets/") { "public, max-age=31536000, immutable".into() } else { "no-store".into() })],
+                    headers: vec![
+                        ("Cache-Control", if key.starts_with("/assets/") { "public, max-age=31536000, immutable".into() } else { "no-store".into() }),
+                        ("Content-Security-Policy", "frame-ancestors 'none'".into()), // no other site can put the admin inside itself
+                        ("X-Frame-Options", "DENY".into()),
+                        ("Referrer-Policy", "no-referrer".into()),
+                    ],
                 },
                 None => not_found(),
             });
@@ -875,12 +987,10 @@ impl Hub {
             let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut buf);
             let b: Value = serde_json::from_slice(&buf).unwrap_or(json!({}));
             let pw = s(&b["password"]);
-            if self.locked_out(&ip) {
-                return Some(Reply { status: 429, ctype: "application/json", body: br#"{"error":"Too many wrong passwords. Wait 5 minutes and try again."}"#.to_vec(), headers: vec![] });
-            }
-            if !self.password_ok(&pw) {
-                self.failed(&ip);
-                return Some(Reply { status: 401, ctype: "application/json", body: br#"{"error":"Wrong password."}"#.to_vec(), headers: vec![] });
+            match self.try_password(&ip, &pw) {
+                Guess::Right => {}
+                Guess::LockedOut => return Some(Reply { status: 429, ctype: "application/json", body: LOCKED_OUT.to_vec(), headers: vec![] }),
+                Guess::Wrong => return Some(Reply { status: 401, ctype: "application/json", body: br#"{"error":"Wrong password."}"#.to_vec(), headers: vec![] }),
             }
             let token = random_hex(32);
             self.sessions.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), now() + SESSION_SECS);
@@ -899,20 +1009,17 @@ impl Hub {
             return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Set-Cookie", format!("kestrel_session=; {}; Max-Age=0", self.cookie_flags()))] });
         }
         // The web player's options PIN, checked here so the browser never holds its hash.
-        if !get && path.starts_with("/p/") && path.ends_with("/unlock") {
-            let code = &path[3..path.len() - "/unlock".len()];
+        if let (false, Some(code)) = (get, path.strip_prefix("/p/").and_then(|p| p.strip_suffix("/unlock"))) {
             if self.web_screen(&self.load(), code).is_none() { return Some(not_found()) }
             let mut buf = Vec::new();
             let _ = req.as_reader().take(MAX_BODY as u64).read_to_end(&mut buf);
             let pin = s(&serde_json::from_slice::<Value>(&buf).unwrap_or(json!({}))["pin"]);
-            if self.pin_locked_out(&ip) {
-                return Some(Reply { status: 429, ctype: "application/json", body: br#"{"error":"Too many wrong PINs. Wait 5 minutes and try again."}"#.to_vec(), headers: vec![] });
-            }
-            if !self.options_pin().is_object() || self.options_pin_ok(&pin) {
-                return Some(Reply { status: 200, ctype: "application/json", body: br#"{"ok":true}"#.to_vec(), headers: vec![("Cache-Control", "no-store".into())] });
-            }
-            self.pin_failed(&ip);
-            return Some(Reply { status: 403, ctype: "application/json", body: br#"{"error":"Wrong PIN."}"#.to_vec(), headers: vec![] });
+            let (status, body): (u16, &[u8]) = match self.try_pin(&ip, &pin) {
+                Guess::Right => (200, br#"{"ok":true}"#),
+                Guess::LockedOut => (429, br#"{"error":"Too many wrong PINs. Wait 5 minutes and try again."}"#),
+                Guess::Wrong => (403, br#"{"error":"Wrong PIN."}"#),
+            };
+            return Some(Reply { status, ctype: "application/json", body: body.to_vec(), headers: vec![("Cache-Control", "no-store".into())] });
         }
         if !(get && path.starts_with("/p/")) {
             return None;
@@ -940,7 +1047,7 @@ impl Hub {
                     "sig": self.web_sig(&state, &host, &rid),
                     "pin": self.options_pin().is_object(), "unlock": format!("/p/{code}/unlock"),
                 });
-                Some(html(STAGE.replace("/*MANIFEST*/null", &m.to_string().replace("</", "<\\/"))))
+                Some(html(STAGE.replace("/*MANIFEST*/null", &m.to_string().replace('<', "\\u003c"))))
             }
             [_, "m"] => {
                 let overridden = url.split_once('?').and_then(|(_, query)| query.split('&').find_map(|part| match part {
@@ -950,14 +1057,20 @@ impl Hub {
                 let state = self.load();
                 Some(Reply { status: 200, ctype: "application/json", body: json!({ "sig": self.web_sig(&state, &host, &rid), "alert": alert_for(&state, &host) }).to_string().into_bytes(), headers: vec![("Cache-Control", "no-store".into())] })
             }
+            // Content runs sandboxed: it can use scripts, but not this hub's sign-in or the page around it.
             [_, "r", release, file] => {
                 let p = &state["players"][&host];
                 let allowed = p["release"].as_str() == Some(*release) || p["schedule"].as_array().into_iter().flatten().any(|r| r["release"].as_str() == Some(*release));
                 let Ok(rel) = safe_rel(&decode_path(file)) else { return Some(not_found()) };
                 if !allowed || !valid_release(release) { return Some(not_found()) }
+                let headers = vec![("Cache-Control", "public, max-age=31536000, immutable".into()), ("Content-Security-Policy", CONTENT_SANDBOX.into()), ("Access-Control-Allow-Origin", "*".into())];
+                if mime(&rel).starts_with("text/html") {
+                    let Some(page) = self.zip_file(release, &rel) else { return Some(not_found()) };
+                    return Some(Reply { status: 200, ctype: "text/html; charset=utf-8", body: with_page_keys(&page), headers });
+                }
                 Some(Reply { status: 200, ctype: STREAM_ZIP,
                     body: json!({"path": self.data.join("releases").join(format!("{release}.zip")), "entry":rel, "ctype":mime(&rel)}).to_string().into_bytes(),
-                    headers: vec![("Cache-Control", "public, max-age=31536000, immutable".into())] })
+                    headers })
             }
             _ => Some(not_found()),
         }
@@ -1058,7 +1171,7 @@ impl Hub {
                 zip.start_file(rel.as_str(), opts).map_err(|e| e.to_string())?;
                 std::io::copy(&mut fs::File::open(path).map_err(|e| e.to_string())?, &mut zip).map_err(|e| e.to_string())?;
             }
-            zip.finish().map_err(|e| e.to_string())?;
+            zip.finish().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
             fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
         }
         Ok(rid)
@@ -1116,6 +1229,9 @@ impl Hub {
         if !valid_name(&name) {
             return Err("Name content with letters, numbers, dots, dashes, and underscores, at most one folder deep, like harbor-grill/lunch.".into());
         }
+        if let Some(part) = name.split('/').find(|p| windows_refuses(p)) {
+            return Err(format!("Windows can't use the name {part}. Pick a different one."));
+        }
         if names.iter().any(|n| n.starts_with(&format!("{name}/")) || name.starts_with(&format!("{n}/"))) {
             return Err(format!("{name} would overlap other content. Pick a different name."));
         }
@@ -1123,6 +1239,7 @@ impl Hub {
         let stamp = random_hex(8);
         let stage = self.data.join(format!("upload-{stamp}"));
         let old = self.data.join(format!("upload-{stamp}-old"));
+        let swap = self.data.join(format!("upload-{stamp}.json"));
         let dest = self.content().join(&name);
         if b["create"].as_bool().unwrap_or(false) && dest.exists() {
             return Err(format!("{name} already exists. Pick a different name or replace it explicitly."));
@@ -1137,7 +1254,9 @@ impl Hub {
             }
             fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
             for f in files {
-                let out = stage.join(safe_rel(&s(&f["path"]))?);
+                let rel = safe_rel(&s(&f["path"]))?;
+                if rel.split('/').any(windows_refuses) { return Err(format!("Windows can't save a file named {rel}. Rename it and try again.")) }
+                let out = stage.join(rel);
                 let data = base64::engine::general_purpose::STANDARD.decode(s(&f["data"])).map_err(|_| "An uploaded file arrived damaged. Try again.".to_string())?;
                 fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
                 fs::write(&out, data).map_err(|e| e.to_string())?;
@@ -1147,6 +1266,7 @@ impl Hub {
             }
             fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
             if dest.exists() {
+                atomic_json(&swap, &json!({ "name": name }))?; // says where the old copy goes back if the PC stops right here
                 fs::rename(&dest, &old).map_err(|e| e.to_string())?;
             }
             fs::rename(&stage, &dest).map_err(|e| {
@@ -1160,6 +1280,7 @@ impl Hub {
         })();
         let _ = fs::remove_dir_all(&stage);
         if result.is_ok() { let _ = fs::remove_dir_all(&old); }
+        if !old.exists() { let _ = fs::remove_file(&swap); }
         result.map(|_| name)
     }
 
@@ -1292,6 +1413,9 @@ impl Hub {
         let _g = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.load();
         if !state["players"][&host].is_object() {
+            if state["players"].as_object().is_some_and(|p| p.len() >= MAX_SCREENS) {
+                return Err(format!("This hub already has {MAX_SCREENS} screens. Remove ones you don't use first."));
+            }
             state["players"][&host] = json!({});
         }
         let alert = alert_for(&state, &host);
@@ -1339,6 +1463,7 @@ impl Hub {
         let host = s(&b["host"]);
         let action = &path[5..];
         let mut releases = HashMap::new();
+        let mut skipped: Vec<String> = Vec::new(); // push to all: screens whose content is no longer in the library
         if matches!(action, "push" | "edit" | "add") {
             let before = self.load();
             let hosts: Vec<String> = if host == "*" { before["players"].as_object().into_iter().flatten().map(|(h, _)| h.clone()).collect() } else { vec![host.clone()] };
@@ -1348,8 +1473,10 @@ impl Hub {
                 if action == "push" {
                     let name = b["content"].as_str().filter(|c| !c.is_empty()).unwrap_or_else(|| p["content"].as_str().unwrap_or(""));
                     if host == "*" && name.is_empty() { continue; }
-                    needed.push(name.to_string());
-                    needed.extend(p["schedule"].as_array().into_iter().flatten().filter_map(|slot| slot["content"].as_str().map(str::to_string)));
+                    let mut all = vec![name.to_string()];
+                    all.extend(p["schedule"].as_array().into_iter().flatten().filter_map(|slot| slot["content"].as_str().map(str::to_string)));
+                    if host == "*" && !all.iter().all(|n| names.contains(n)) { skipped.push(h); continue; }
+                    needed.extend(all);
                 } else if b.get("schedule").is_some() {
                     let slots = clean_schedule(&b["schedule"], &names)?;
                     needed.extend(slots.as_array().into_iter().flatten().filter_map(|slot| slot["content"].as_str().map(str::to_string)));
@@ -1394,7 +1521,8 @@ impl Hub {
                     return Err(format!("{action} works on one player at a time"));
                 }
                 let hosts: Vec<String> = state["players"].as_object().unwrap().keys().cloned().collect();
-                for h in hosts {
+                if action == "push" && !skipped.is_empty() { reply["skipped"] = json!(skipped); }
+                for h in hosts.into_iter().filter(|h| !skipped.contains(h)) {
                     if action != "push" || state["players"][&h]["content"].is_string() {
                         self.act(&mut state, action, &h, &json!({}), &names, &releases)?;
                     }
@@ -1436,7 +1564,7 @@ impl Hub {
         // Log changes and errors. Reads, check-ins, and screenshots succeed constantly and would flood the log.
         let routine = *req.method() == tiny_http::Method::Get || path == "/api/checkin" || path.starts_with("/api/shot?");
         if status >= 400 || !routine {
-            log(&self.data, &format!("{} {path} {status}", req.method()));
+            log(&self.data, &format!("{} {} {status}", req.method(), for_log(&path)));
         }
         if ctype == STREAM_FILE || ctype == STREAM_ZIP {
             let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str());
@@ -1448,6 +1576,7 @@ impl Hub {
             for (k,v) in headers { res.add_header(tiny_http::Header::from_bytes(k,v).unwrap()); }
             res.add_header(tiny_http::Header::from_bytes("X-Kestrel-Hub", env!("CARGO_PKG_VERSION")).unwrap());
             res.add_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+            if path.starts_with("/api/content/file") { res.add_header(tiny_http::Header::from_bytes("Content-Security-Policy", "sandbox").unwrap()); }
             if path.starts_with("/preview/") {
                 res.add_header(tiny_http::Header::from_bytes("Content-Security-Policy", "sandbox allow-scripts").unwrap());
                 res.add_header(tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap());
@@ -1483,25 +1612,19 @@ impl Hub {
         let ip = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
         // Only passwords count toward the lockout. Tokens are long and random, and a screen with an
         // old token behind the same router shouldn't lock out the rest of the site.
-        let basic = auth.starts_with("Basic ");
-        if basic && self.locked_out(&ip) {
-            return (429, "application/json", br#"{"error":"Too many wrong passwords. Wait 5 minutes and try again."}"#.to_vec());
-        }
-        let admin_pw = auth
+        let password = auth
             .strip_prefix("Basic ")
-            .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-            .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|b| b.split_once(':').map(|(_, pw)| pw.to_string()))
-            .is_some_and(|pw| self.password_ok(&pw));
+            .map(|b| base64::engine::general_purpose::STANDARD.decode(b).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|b| b.split_once(':').map(|(_, pw)| pw.to_string())).unwrap_or_default());
+        let admin_pw = match password.map(|pw| self.try_password(&ip, &pw)) {
+            Some(Guess::LockedOut) => return (429, "application/json", LOCKED_OUT.to_vec()),
+            guess => guess == Some(Guess::Right),
+        };
         let admin = admin_pw
             // Browser admin: a session cookie, plus a custom header on changes, which other sites can't send.
             || (cookie(req, "kestrel_session").is_some_and(|t| self.session_ok(&t))
                 && (*req.method() == tiny_http::Method::Get || header("X-Kestrel") == "1"));
         let auth = self.player_auth(&token);
         let player = !matches!(auth, PlayerAuth::None);
-        if basic && !admin_pw {
-            self.failed(&ip);
-        }
         let url = req.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
         let q = |k: &str| query.split('&').find_map(|kv| kv.split_once('=').filter(|(key, _)| *key == k).map(|(_, v)| decode(v))).unwrap_or_default();
@@ -1513,11 +1636,14 @@ impl Hub {
         let unauthorized = (401, "application/json", b"{}".to_vec());
         let forbidden = (403, "application/json", br#"{"error":"bad token"}"#.to_vec());
         let not_found = |msg: &str| (404, "application/json", json!({ "error": msg }).to_string().into_bytes());
+        if *req.method() == tiny_http::Method::Post && path.starts_with("/api/") {
+            if matches!(path, "/api/checkin" | "/api/shot") { if !player { return forbidden } } else if !admin { return unauthorized }
+        }
         let limit = if path == "/api/content/put" { MAX_UPLOAD } else if path == "/api/shot" { MAX_SHOT } else { MAX_BODY };
         let body = if *req.method() == tiny_http::Method::Post {
             let mut buf = Vec::new();
             if req.body_length().is_some_and(|n| n > limit) || req.as_reader().take(limit as u64 + 1).read_to_end(&mut buf).is_err() || buf.len() > limit {
-                return (400, "application/json", br#"{"error":"request too large"}"#.to_vec());
+                return (400, "application/json", br#"{"error":"That's too big to send in one go. Split it into smaller uploads."}"#.to_vec());
             }
             buf
         } else {
@@ -1769,7 +1895,18 @@ fn log(data: &Path, line: &str) {
 }
 
 fn chrono_like_now() -> String {
-    format!("{:.0}", now()) // ponytail: unix seconds in the log; swap for a formatted time if people read it often
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// A request path for the log. Preview keys and web player codes open things, so they stay out of it.
+fn for_log(path: &str) -> String {
+    let path = path.split('?').next().unwrap_or("");
+    for secret in ["/preview/", "/p/"] {
+        if let Some(rest) = path.strip_prefix(secret) {
+            return format!("{secret}...{}", rest.find('/').map_or("", |i| &rest[i..]));
+        }
+    }
+    path.to_string()
 }
 
 /// hub.json in the data folder: the password as Argon2id with this install's salt, the token and its hash,
@@ -1836,10 +1973,9 @@ fn renewal_names(current: &openssl::x509::X509) -> Vec<String> {
 
 /// Signs a hub certificate for these names and this PC's current addresses with the CA, valid for `days`,
 /// and writes tls/hub.pem (certificate, then CA) and tls/hub.key.
-fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::PKey<openssl::pkey::Private>, names: &[String], days: u32) -> Res<()> {
+fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::PKey<openssl::pkey::Private>, names: &[String], ips: &[String], days: u32) -> Res<()> {
     use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::PKey, rsa::Rsa, x509::{X509, X509NameBuilder, extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName}}};
     let e = |e: openssl::error::ErrorStack| e.to_string();
-    let ips = hub_names().1;
     let names = names.iter().filter(|n| !n.is_empty()).cloned().collect::<Vec<_>>();
     if names.is_empty() { return Err("no names for the hub certificate".into()) }
     let key = PKey::from_rsa(Rsa::generate(2048).map_err(e)?).map_err(e)?;
@@ -1861,7 +1997,7 @@ fn issue_hub_cert(tls: &Path, ca: &openssl::x509::X509, ca_key: &openssl::pkey::
     cert.append_extension(ExtendedKeyUsage::new().server_auth().build().map_err(e)?).map_err(e)?;
     let mut san = SubjectAlternativeName::new();
     for n in &names { san.dns(n); }
-    for ip in &ips { san.ip(ip); }
+    for ip in ips { san.ip(ip); }
     let san = san.build(&cert.x509v3_context(Some(ca), None)).map_err(e)?;
     cert.append_extension(san).map_err(e)?;
     cert.sign(ca_key, MessageDigest::sha256()).map_err(e)?;
@@ -1916,18 +2052,18 @@ pub fn generate_tls(data: &Path) -> Res<Value> {
     let ca_pem = ca.to_pem().map_err(e)?;
     write_private(&tls.join("ca.key"), &ca_key.private_key_to_pem_pkcs8().map_err(e)?)?;
     fs::write(tls.join("ca.pem"), &ca_pem).map_err(|e| e.to_string())?;
-    issue_hub_cert(&tls, &ca, &ca_key, &hub_names().0, HUB_CERT_DAYS)?;
+    issue_hub_cert(&tls, &ca, &ca_key, &hub_names().0, &hub_names().1, HUB_CERT_DAYS)?;
     Ok(json!({
         "cert": tls.join("hub.pem"), "key": tls.join("hub.key"), "ca": tls.join("ca.pem"), "tls_generated": true,
         "fingerprint": fingerprint(&ca_pem)?, "ca_pem": String::from_utf8_lossy(&ca_pem),
     }))
 }
 
-/// At startup, a certificate setup made is reissued from its CA when it is close to expiry or no longer
+/// At startup and every hour after, a certificate setup made is reissued from its CA when it is close to expiry or no longer
 /// covers this PC's current LAN address. It keeps every name the current certificate has. Screens trust
-/// the CA, so they keep connecting.
-fn refresh_tls(data: &Path, cfg: &Value) {
-    if cfg["tls_generated"].as_bool() != Some(true) { return }
+/// the CA, so they keep connecting. True if there is a new certificate to use.
+fn refresh_tls(data: &Path, cfg: &Value) -> bool {
+    if cfg["tls_generated"].as_bool() != Some(true) { return false }
     let result = (|| -> Res<bool> {
         let tls = data.join("tls");
         let cert = openssl::x509::X509::from_pem(&fs::read(s(&cfg["cert"])).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -1939,19 +2075,27 @@ fn refresh_tls(data: &Path, cfg: &Value) {
         if cert.not_after() > soon && hub_names().1.iter().all(|ip| covered.contains(ip)) { return Ok(false) }
         let ca = openssl::x509::X509::from_pem(&fs::read(tls.join("ca.pem")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let ca_key = openssl::pkey::PKey::private_key_from_pem(&fs::read(tls.join("ca.key")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        issue_hub_cert(&tls, &ca, &ca_key, &renewal_names(&cert), HUB_CERT_DAYS)?;
+        // Keep the addresses it already had: the network may be down right now, or the PC may move back to one.
+        let mut ips = hub_names().1;
+        ips.extend(covered.into_iter().rev().filter(|ip| !hub_names().1.contains(ip)).take(6));
+        issue_hub_cert(&tls, &ca, &ca_key, &renewal_names(&cert), &ips, HUB_CERT_DAYS)?;
         Ok(true)
     })();
     match result {
-        Ok(true) => log(data, "reissued the hub certificate for this PC's current names and addresses"),
-        Ok(false) => {}
-        Err(e) => log(data, &format!("couldn't check the hub certificate: {e}")),
+        Ok(true) => { log(data, "reissued the hub certificate for this PC's current names and addresses"); true }
+        Ok(false) => false,
+        Err(e) => { log(data, &format!("couldn't check the hub certificate: {e}")); false }
     }
 }
 
 /// Saves hub.json as given, for setup's changes to an existing hub.
 pub fn save_config(data: &Path, cfg: &Value) -> Res<()> {
     atomic_json(&data.join("hub.json"), cfg)
+}
+
+fn ssl_config(cfg: &Value) -> Res<tiny_http::SslConfig> {
+    let read = |k: &str| fs::read(s(&cfg[k])).map_err(|e| format!("Can't read the {k} file: {e}"));
+    Ok(tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })
 }
 
 /// Runs the hub until the process ends. KESTREL_PASSWORD, KESTREL_TOKEN, and KESTREL_PORT override hub.json.
@@ -1974,12 +2118,23 @@ pub fn run(data: PathBuf, assets: HashMap<String, Vec<u8>>) -> Res<()> {
         log(&data, "warning: this hub has no certificate and serves plain HTTP. Passwords and player tokens cross the network unencrypted.");
     }
     let server = if !s(&cfg["cert"]).is_empty() {
-        let read = |k: &str| fs::read(s(&cfg[k])).map_err(|e| format!("Can't read the {k} file: {e}"));
-        tiny_http::Server::https((bind, port), tiny_http::SslConfig { certificate: read("cert")?, private_key: read("key")? })
+        tiny_http::Server::https((bind, port), ssl_config(&cfg)?)
     } else {
         tiny_http::Server::http((bind, port))
     }
     .map_err(|e| format!("Can't start the hub on port {port}: {e}"))?;
+    let server = Arc::new(server);
+    if cfg["tls_generated"].as_bool() == Some(true) {
+        let (server, data, cfg) = (server.clone(), data.clone(), cfg.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+            if refresh_tls(&data, &cfg) {
+                if let Err(e) = ssl_config(&cfg).and_then(|c| server.replace_certificate(c).map_err(|e| e.to_string())) {
+                    log(&data, &format!("couldn't start using the new certificate: {e}"));
+                }
+            }
+        });
+    }
     // The startup task has no console, so a hub that can't start says why in hub.log.
     let hub = Arc::new(Hub::new(data.clone(), password, token_hash, assets, !s(&cfg["cert"]).is_empty()).inspect_err(|e| log(&data, e))?);
     log(&data, &format!("Kestrel hub serving {} on port {port}", data.display()));
@@ -2061,5 +2216,62 @@ mod password_tests {
         assert!(restarted.password_ok("old password"));
         assert!(!restarted.password_ok("wrong password"));
         fs::remove_dir_all(data).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kestrel-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()))
+    }
+
+    #[test]
+    fn a_cut_off_upload_is_put_right_at_startup() {
+        let data = temp("recover");
+        let id = "0123456789abcdef";
+        let old = data.join(format!("upload-{id}-old"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(data.join(format!("upload-{id}"))).unwrap();
+        fs::create_dir_all(data.join("content/hall")).unwrap();
+        fs::create_dir_all(data.join("releases")).unwrap();
+        fs::create_dir_all(data.join("upload-notes")).unwrap();
+        fs::write(old.join("index.html"), "the copy from before").unwrap();
+        fs::write(data.join("releases/x-000000000000.tmp"), "half").unwrap();
+        fs::write(data.join(format!("upload-{id}.json")), r#"{"name":"hall/tide"}"#).unwrap();
+        recover_uploads(&data);
+        assert_eq!(fs::read_to_string(data.join("content/hall/tide/index.html")).unwrap(), "the copy from before");
+        let mut left: Vec<String> = fs::read_dir(&data).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "hub.log").collect();
+        left.sort();
+        assert_eq!(left, ["content", "releases", "upload-notes"], "only the upload's own leftovers go");
+        assert_eq!(fs::read_dir(data.join("releases")).unwrap().count(), 0);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn guesses_sent_together_cannot_pass_the_limit() {
+        let data = temp("guess");
+        fs::create_dir_all(&data).unwrap();
+        let hub = Arc::new(Hub::new(data.clone(), Password::Argon2(hash_password("right", &new_salt()).unwrap()), sha256(b"t"), HashMap::new(), false).unwrap());
+        let tries: Vec<_> = (0..40).map(|i| { let hub = hub.clone(); std::thread::spawn(move || hub.try_password("10.0.0.9", &format!("guess {i}"))) }).collect();
+        let results: Vec<Guess> = tries.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| **r == Guess::Wrong).count(), MAX_FAILURES as usize);
+        assert_eq!(results.iter().filter(|r| **r == Guess::LockedOut).count(), 40 - MAX_FAILURES as usize);
+        assert_eq!(hub.try_password("10.0.0.9", "right"), Guess::LockedOut);
+        assert_eq!(hub.try_password("10.0.0.10", "right"), Guess::Right, "other addresses aren't affected");
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn names_log_lines_and_page_keys() {
+        for bad in ["con", "NUL.txt", "com1", "lunch.", "lunch ", "a\"b", "what?"] { assert!(windows_refuses(bad), "{bad}") }
+        for good in ["lunch", "console", "com10", "v1.2", "com0.png"] { assert!(!windows_refuses(good), "{good}") }
+        assert_eq!(for_log("/preview/abc123/hall%2Ftide/index.html"), "/preview/.../hall%2Ftide/index.html");
+        assert_eq!(for_log("/p/74RMGP3A"), "/p/...");
+        assert_eq!(for_log("/api/shot?host=x"), "/api/shot");
+        let page = String::from_utf8(with_page_keys(b"\n<!DOCTYPE html><title>x</title>")).unwrap();
+        assert!(page.starts_with("\n<!DOCTYPE html><script>") && page.ends_with("</script><title>x</title>"));
+        assert!(String::from_utf8(with_page_keys(b"plain")).unwrap().ends_with("</script>plain"));
     }
 }

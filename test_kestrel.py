@@ -376,6 +376,8 @@ try:
     # browser admin: the page, sign-in, session cookie, and cross-site protection
     page = raw("/admin/").read().decode()
     assert "Kestrel" in page and "./assets/" in page
+    framed = raw("/admin/").headers
+    assert framed["X-Frame-Options"] == "DENY" and "frame-ancestors 'none'" in framed["Content-Security-Policy"]
     asset = page.split('src="./', 1)[1].split('"', 1)[0]
     assert raw("/admin/" + asset).status == 200
     jar = http.cookiejar.CookieJar()
@@ -402,7 +404,10 @@ try:
     assert '"web":true' in player and f'"base":"/p/{code}/r/' in player
     rid = player.split(f'"base":"/p/{code}/r/', 1)[1].split("/", 1)[0]
     sig = json.load(raw(f"/p/{code}/m"))["sig"]
-    assert raw(f"/p/{code}/r/{rid}/index.html").read() == b"lunch v1"
+    shown = raw(f"/p/{code}/r/{rid}/index.html")
+    body = shown.read()
+    assert body.endswith(b"lunch v1") and b"kestrel: 'key'" in body, "the page, plus the script that hands the player's keys back"
+    assert shown.headers["Content-Security-Policy"].startswith("sandbox ") and "allow-same-origin" not in shown.headers["Content-Security-Policy"], "content never runs as the hub"
     assert status_of(lambda: raw(f"/p/{code}/r/{rid}/../state.json")) == 404
     assert status_of(lambda: raw(f"/p/{code}/r/sunrise-cafe_main-000000000000/index.html")) == 404, "only this screen's releases"
     assert status_of(lambda: raw("/p/NOTACODE")) == 404
@@ -517,6 +522,30 @@ try:
     assert call("/api/token", {})[0] == 400
 
     assert call("/api/forget", {"host": "grill-menu-1"})[0] == 200 and [p["host"] for p in call("/api/state")[1]["players"]] == ["cafe-1"]
+    # one bad request never takes the hub down, and nobody sends a big body before they're allowed to
+    def first_line(request, wait=5):
+        with socket.create_connection(("127.0.0.1", port), timeout=wait) as c:
+            c.sendall(request)
+            return c.recv(64).split(b"\r\n")[0]
+    assert b"404" in first_line(b"POST /p/unlock HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
+    assert b"401" in first_line(b"POST /api/content/put HTTP/1.1\r\nHost: x\r\nContent-Length: 400000000\r\n\r\n"), "refused before the upload arrives"
+    assert b"403" in first_line(b"POST /api/shot?host=x HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999\r\n\r\n")
+    try:
+        first_line(b"GET / HTTP/1.1\r\nX: " + b"a" * 20000 + b"\r\n\r\n")
+    except ConnectionError:
+        pass  # closed on it, which is the point
+    time.sleep(0.5)
+    assert hub.poll() is None and call("/api/state")[0] == 200, "still running"
+
+    # pushing to everything skips a screen whose content is gone and still does the rest
+    write("going/away", "soon gone")
+    assert call("/api/add", {"host": "lonely"})[0] == 200 and call("/api/push", {"host": "lonely", "content": "going/away"})[0] == 200
+    shutil.rmtree(CONTENT / "going")
+    assert call("/api/push", {"host": "*"}) == (200, {"ok": True, "skipped": ["lonely"]})
+    assert call("/api/forget", {"host": "lonely"})[0] == 200
+    status, _ = call("/api/content/put", {"name": "con/x", "files": [{"path": "index.html", "data": "aGk="}]})
+    assert status == 400, "a name Windows can't hold is refused"
+
     # too many wrong passwords from one address: it waits, even with the right password
     wrong = lambda: raw("/api/state", headers={"Authorization": "Basic " + base64.b64encode(b"a:nope").decode()})
     codes = [status_of(wrong) for _ in range(10)]  # earlier wrong-password checks count too
